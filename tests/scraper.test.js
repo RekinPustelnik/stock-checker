@@ -1,0 +1,330 @@
+// =============================================================================
+// tests/scraper.test.js — Testy jednostkowe parserów i scrapera
+// =============================================================================
+
+import assert from 'node:assert/strict';
+import { detectBotBlock, parseStockFromHtml, scrapeStock } from '../src/scraper.js';
+
+let passed = 0;
+let failed = 0;
+
+async function test(name, fn) {
+  try {
+    await fn();
+    console.log(`  ✓ ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`  ✗ ${name}`);
+    console.error(`    ${err.message}`);
+    failed++;
+  }
+}
+
+// =============================================================================
+// detectBotBlock
+// =============================================================================
+
+console.log('\n--- detectBotBlock ---');
+
+await test('zwraca null dla normalnej strony', () => {
+  assert.equal(detectBotBlock(200, '<html><title>Produkt</title></html>'), null);
+});
+
+await test('wykrywa HTTP 403', () => {
+  assert.match(detectBotBlock(403, ''), /HTTP 403/);
+});
+
+await test('wykrywa HTTP 429', () => {
+  assert.match(detectBotBlock(429, ''), /HTTP 429/);
+});
+
+await test('wykrywa Cloudflare po tytule', () => {
+  assert.ok(detectBotBlock(200, '<html><title>Just a moment...</title></html>'));
+});
+
+await test('wykrywa challenge-platform w body', () => {
+  assert.ok(detectBotBlock(200, '<html><body>challenge-platform data</body></html>'));
+});
+
+await test('zwraca null dla 200 bez oznak blokady', () => {
+  assert.equal(detectBotBlock(200), null);
+});
+
+// =============================================================================
+// parseStockFromHtml — sklep-dango.pl
+// =============================================================================
+
+console.log('\n--- parseStockFromHtml (sklep-dango.pl) ---');
+
+const dangoUrl = 'https://sklep-dango.pl/produkt-p-123.html';
+
+await test('parsuje ilość z StanMagazynowy i og:image', () => {
+  const html = `
+    <html>
+      <head><meta property="og:image" content="https://sklep-dango.pl/img/123.webp" /></head>
+      <body>
+        <p id="StanMagazynowy" itemprop="inventoryLevel">
+          <span>Ilość:</span> <strong itemprop="value">52 egz.</strong>
+        </p>
+      </body>
+    </html>
+  `;
+  const result = parseStockFromHtml(html, dangoUrl);
+  assert.equal(result.stock, 52);
+  assert.equal(result.ogImage, 'https://sklep-dango.pl/img/123.webp');
+  assert.equal(result.blocked, false);
+  assert.equal(result.error, null);
+});
+
+await test('parsuje ilość = 1 oraz obsługuje www. w domenie', () => {
+  const html = `<p id="StanMagazynowy"><strong itemprop="value">1 egz.</strong></p>`;
+  const result = parseStockFromHtml(html, 'https://www.sklep-dango.pl/produkt-p-123.html');
+  assert.equal(result.stock, 1);
+});
+
+await test('parsuje ilość = 0 oraz ilość ze spacją (np. 1 200 egz.)', () => {
+  assert.equal(
+    parseStockFromHtml(`<p id="StanMagazynowy"><strong itemprop="value">0 egz.</strong></p>`, dangoUrl).stock,
+    0
+  );
+  assert.equal(
+    parseStockFromHtml(`<p id="StanMagazynowy"><strong itemprop="value">1 200 egz.</strong></p>`, dangoUrl).stock,
+    1200
+  );
+});
+
+await test('zwraca null gdy brak elementu StanMagazynowy', () => {
+  const html = `<html><body><p>Brak informacji</p></body></html>`;
+  const result = parseStockFromHtml(html, dangoUrl);
+  assert.equal(result.stock, null);
+});
+
+await test('rzuca błąd dla nieznanej domeny', () => {
+  assert.throws(
+    () => parseStockFromHtml('<html></html>', 'https://nieznany-sklep.pl/produkt'),
+    /Nieznana domena/
+  );
+});
+
+// =============================================================================
+// parseStockFromHtml — esotiq.com
+// =============================================================================
+
+console.log('\n--- parseStockFromHtml (esotiq.com) ---');
+
+const esotiqUrl = 'https://esotiq.com/pl/pl/legginsy-wet-czarny-44131-99X';
+
+function makeEsotiqHtml(products, ogImage = 'https://cdn-esotiq.appchance.shop/img.jpg') {
+  const nextData = JSON.stringify({
+    props: {
+      pageProps: {
+        contentData: {
+          modelColor: { products },
+        },
+      },
+    },
+  });
+  return `
+    <html>
+      <head><meta property="og:image" content="${ogImage}" /></head>
+      <body><script id="__NEXT_DATA__" type="application/json">${nextData}</script></body>
+    </html>
+  `;
+}
+
+await test('sumuje ilość wszystkich rozmiarów gdy kolumna Rozmiar jest pusta', () => {
+  const html = makeEsotiqHtml([
+    { id: '1-S/M', size_label: 'S/M', availability: 39 },
+    { id: '1-L/XL', size_label: 'L/XL', availability: 34 },
+  ]);
+  const result = parseStockFromHtml(html, esotiqUrl);
+  assert.equal(result.stock, 73);
+  assert.deepEqual(result.items, [
+    { size: 'S/M', stock: 39 },
+    { size: 'L/XL', stock: 34 },
+  ]);
+  assert.equal(result.ogImage, 'https://cdn-esotiq.appchance.shop/img.jpg');
+});
+
+await test('zwraca ilość wyłącznie dla wskazanego rozmiaru (np. S/M)', () => {
+  const html = makeEsotiqHtml([
+    { id: '1-S/M', size_label: 'S/M', availability: 39 },
+    { id: '1-L/XL', size_label: 'L/XL', availability: 34 },
+  ]);
+  const result = parseStockFromHtml(html, esotiqUrl, { size: 's/m' });
+  assert.equal(result.stock, 39);
+  assert.deepEqual(result.items, [{ size: 'S/M', stock: 39 }]);
+});
+
+await test('zwraca wybrane rozmiary po przecinku bez podwójnego liczenia duplikatów', () => {
+  const html = makeEsotiqHtml([
+    { id: '1-S', size_label: 'S', availability: 5 },
+    { id: '1-S/M', size_label: 'S/M', availability: 10 },
+    { id: '1-L', size_label: 'L', availability: 8 },
+  ]);
+  // Dokładne "S" nie powinno wliczać "S/M"
+  const onlyS = parseStockFromHtml(html, esotiqUrl, { size: 'S' });
+  assert.deepEqual(onlyS.items, [{ size: 'S', stock: 5 }]);
+  // Lista po przecinku oraz duplikat w zapytaniu
+  const multi = parseStockFromHtml(html, esotiqUrl, { size: 'S, L, S' });
+  assert.deepEqual(multi.items, [
+    { size: 'S', stock: 5 },
+    { size: 'L', stock: 8 },
+  ]);
+});
+
+await test('rzuca błąd gdy choć jeden z wybranych po przecinku rozmiarów nie istnieje', () => {
+  const html = makeEsotiqHtml([
+    { id: '1-S/M', size_label: 'S/M', availability: 39 },
+  ]);
+  assert.throws(
+    () => parseStockFromHtml(html, esotiqUrl, { size: 'S/M, XXL' }),
+    /Nie znaleziono rozmiaru "XXL"/
+  );
+});
+
+await test('poprawnie obsługuje stan 0 egz. w wariancie', () => {
+  const html = makeEsotiqHtml([
+    { id: '1-S', size_label: 'S', availability: 0 },
+    { id: '1-M', size_label: 'M', availability: 4 },
+  ]);
+  assert.equal(parseStockFromHtml(html, esotiqUrl, { size: 'S' }).stock, 0);
+});
+
+await test('rzuca błąd noRetry gdy podany rozmiar nie istnieje na stronie', () => {
+  const html = makeEsotiqHtml([
+    { id: '1-S/M', size_label: 'S/M', availability: 39 },
+  ]);
+  assert.throws(
+    () => parseStockFromHtml(html, esotiqUrl, { size: 'XXL' }),
+    /Nie znaleziono rozmiaru "XXL"/
+  );
+});
+
+await test('rzuca błąd gdy availability nie jest liczbą (np. boolean)', () => {
+  const html = makeEsotiqHtml([
+    { id: '1-S/M', size_label: 'S/M', availability: true },
+  ]);
+  assert.throws(
+    () => parseStockFromHtml(html, esotiqUrl, { size: 'S/M' }),
+    /nie zwrócił liczbowej ilości/
+  );
+});
+
+await test('scrapeStock nie ponawia przy brakującym rozmiarze w esotiq.com', async () => {
+  const html = makeEsotiqHtml([{ id: '1-S/M', size_label: 'S/M', availability: 39 }]);
+  let calls = 0;
+  const result = await scrapeStock(esotiqUrl, {
+    size: 'XXL',
+    maxAttempts: 3,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      calls++;
+      return { ok: true, status: 200, statusText: 'OK', text: async () => html };
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.blocked, false);
+  assert.match(result.error, /Nie znaleziono rozmiaru/);
+});
+
+// =============================================================================
+// scrapeStock (mockowany fetch)
+// =============================================================================
+
+console.log('\n--- scrapeStock (mock fetch) ---');
+
+await test('pobiera i parsuje poprawną odpowiedź 200', async () => {
+  const result = await scrapeStock(dangoUrl, {
+    retryDelayMs: 0,
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      statusText: 'OK',
+      text: async () => '<p id="StanMagazynowy"><strong itemprop="value">42 egz.</strong></p>',
+    }),
+  });
+  assert.deepEqual(result, {
+    stock: 42,
+    items: [{ size: null, stock: 42 }],
+    ogImage: null,
+    blocked: false,
+    error: null,
+  });
+});
+
+await test('ponawia po przejściowym błędzie 500 i kończy sukcesem', async () => {
+  let calls = 0;
+  const result = await scrapeStock(dangoUrl, {
+    maxAttempts: 3,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      calls++;
+      if (calls === 1) {
+        return { ok: false, status: 500, statusText: 'Server Error', text: async () => '' };
+      }
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: async () => '<p id="StanMagazynowy"><strong itemprop="value">17 egz.</strong></p>',
+      };
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.stock, 17);
+  assert.equal(result.blocked, false);
+});
+
+await test('nie ponawia przy HTTP 404', async () => {
+  let calls = 0;
+  const result = await scrapeStock(dangoUrl, {
+    maxAttempts: 3,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      calls++;
+      return { ok: false, status: 404, statusText: 'Not Found', text: async () => '' };
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.stock, null);
+  assert.equal(result.blocked, false);
+  assert.match(result.error, /HTTP 404/);
+});
+
+await test('oznacza blocked=true gdy wszystkie próby dostaną HTTP 403', async () => {
+  let calls = 0;
+  const result = await scrapeStock(dangoUrl, {
+    maxAttempts: 2,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      calls++;
+      return { ok: false, status: 403, statusText: 'Forbidden', text: async () => '' };
+    },
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.blocked, true);
+  assert.equal(result.stock, null);
+});
+
+await test('nie ponawia dla nieznanej domeny', async () => {
+  let calls = 0;
+  const result = await scrapeStock('https://nieznany-sklep.pl/p-1.html', {
+    maxAttempts: 3,
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      calls++;
+      return { ok: true, status: 200, statusText: 'OK', text: async () => '<html></html>' };
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.blocked, false);
+  assert.match(result.error, /Nieznana domena/);
+});
+
+// =============================================================================
+// Podsumowanie
+// =============================================================================
+
+console.log(`\n=== Wyniki: ${passed} ✓, ${failed} ✗ ===\n`);
+if (failed > 0) process.exit(1);

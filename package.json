@@ -1,0 +1,21 @@
+{
+  "name": "stock-checker",
+  "version": "1.0.0",
+  "description": "Automatyczny checker ilości produktów z Google Sheets i Discord",
+  "type": "module",
+  "scripts": {
+    "check": "node src/index.js",
+    "check:dry": "node src/index.js --dry-run",
+    "test-dango": "node scripts/test-dango.js",
+    "test-esotiq": "node scripts/test-esotiq.js",
+    "test": "node tests/scraper.test.js && node tests/notification.test.js"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "googleapis": "^140.0.0",
+    "impit": "^0.14.9"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
