@@ -17,7 +17,7 @@ import {
 const ERROR_ALERT_THRESHOLD = 5;
 
 // Progi jednorazowych powiadomień (rosnąco — przy dużym spadku łapiemy najniższy przekroczony próg)
-export const ALERT_THRESHOLDS = [10, 50, 100];
+export const ALERT_THRESHOLDS = [1, 10, 50, 100];
 
 // Minimalny czas między codziennymi pingami (ms)
 export const DAILY_PING_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -164,6 +164,7 @@ export function getThresholdToAlert(newStock, oldStock, powiadomionoPrzy) {
  * @returns {boolean}
  */
 export function shouldSendDailyPing(newStock, dataPowiadomienia, now = new Date()) {
+  if (newStock <= 0) return false;
   if (newStock >= 10) return false;
   if (!dataPowiadomienia) return true;
 
