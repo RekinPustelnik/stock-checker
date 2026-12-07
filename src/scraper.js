@@ -347,6 +347,147 @@ const DOMAIN_PARSERS = {
   'esotiq.com': (html, options) => parseEsotiq(html, options.size || ''),
 };
 
+const MANGASTORE_PROBE_QUANTITY = '999999';
+
+/**
+ * Wyciąga metadane produktu z HTML mangastore.pl (ID produktu, og:image oraz czy jest OutOfStock).
+ *
+ * @param {string} html
+ * @param {string} url
+ * @returns {{ productId: string|null, outOfStock: boolean, ogImage: string|null }}
+ */
+export function parseMangastoreMeta(html, url = '') {
+  const $ = cheerio.load(html);
+  const ogImage = extractOgImage($);
+
+  const metaAvail = ($('meta[property="product:availability"]').attr('content') || '').toLowerCase();
+  const schemaAvail = ($('meta[itemprop="availability"]').attr('content') || '').toLowerCase();
+  const outOfStock =
+    metaAvail.includes('out of stock') ||
+    schemaAvail.includes('outofstock');
+
+  const metaId = ($('meta[property="product:retailer_item_id"]').attr('content') || '').trim();
+  const doKoszykaMatch = html.match(/DoKoszyka\(\s*['"]\d+_(\d+)['"]/);
+  const urlMatch = url.match(/-p-(\d+)\.html/i);
+  const productId = (/^\d+$/.test(metaId) ? metaId : null) || doKoszykaMatch?.[1] || urlMatch?.[1] || null;
+
+  return { productId, outOfStock, ogImage };
+}
+
+/**
+ * Parsuje odpowiedź JSON z `inne/do_koszyka_ilosc.php` na mangastore.pl.
+ *
+ * @param {string} jsonText
+ * @returns {number}
+ */
+export function parseMangastoreCartResponse(jsonText) {
+  let data;
+  try {
+    data = JSON.parse(jsonText);
+  } catch (err) {
+    throw new Error(`Niepoprawny JSON z mangastore.pl: ${err.message}`);
+  }
+
+  const entry = Array.isArray(data) ? data[0] : data;
+  const rawMessage = String(entry?.komunikat || '');
+  const plainMessage = rawMessage.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
+
+  const maxMatch = plainMessage.match(/Maksymalna ilość jaką można dodać do koszyka to:\s*(\d+)/i);
+  if (maxMatch) {
+    return parseInt(maxMatch[1], 10);
+  }
+
+  if (/niedostępny|wyprzedan|brak w magazynie/i.test(plainMessage)) {
+    return 0;
+  }
+
+  throw new Error(
+    plainMessage
+      ? `Nie rozpoznano stanu magazynowego z odpowiedzi mangastore.pl: "${plainMessage}"`
+      : 'Brak komunikatu o limicie magazynowym z mangastore.pl'
+  );
+}
+
+/**
+ * Pobiera stan magazynowy produktu na mangastore.pl poprzez:
+ * 1. Sprawdzenie metadanych HTML (OutOfStock / ID produktu)
+ * 2. Pobranie tokenu `tok` z `/javascript/skrypty.php` w tej samej sesji ciasteczek
+ * 3. Zapytanie pre-flight POST `/inne/do_koszyka_ilosc.php?tok=...` z dużą ilością
+ */
+async function fetchMangastoreStock(client, url, html) {
+  const { productId, outOfStock, ogImage } = parseMangastoreMeta(html, url);
+
+  if (outOfStock) {
+    console.log('  ✓ Znaleziono ilość (mangastore.pl, OutOfStock): 0');
+    return { stock: 0, items: [{ size: null, stock: 0 }], ogImage, blocked: false, error: null };
+  }
+
+  if (!productId) {
+    throw Object.assign(
+      new Error('Nie znaleziono ID produktu na stronie mangastore.pl'),
+      { noRetry: true }
+    );
+  }
+
+  const origin = new URL(url).origin;
+  const jsUrl = `${origin}/javascript/skrypty.php`;
+  const jsRes = await client.fetch(jsUrl, {
+    headers: buildRequestHeaders(url),
+  });
+
+  const jsBlock = detectBotBlock(jsRes.status);
+  if (jsBlock) {
+    throw Object.assign(new Error(`${jsBlock} (skrypty.php)`), { isBlocked: true });
+  }
+  if (!jsRes.ok) {
+    throw new Error(`HTTP ${jsRes.status} podczas pobierania skrypty.php`);
+  }
+
+  const jsText = await jsRes.text();
+  const tokMatch = jsText.match(/do_koszyka_ilosc\.php\?tok=([a-zA-Z0-9]+)/);
+  if (!tokMatch) {
+    throw Object.assign(
+      new Error('Nie znaleziono tokenu tok w skrypty.php na mangastore.pl'),
+      { noRetry: true }
+    );
+  }
+
+  const tok = tokMatch[1];
+  const endpoint = `${origin}/inne/do_koszyka_ilosc.php?tok=${tok}`;
+  const body = new URLSearchParams({
+    id: productId,
+    ilosc: MANGASTORE_PROBE_QUANTITY,
+    cechy: '',
+    akcja: 'dodaj',
+  }).toString();
+
+  const postRes = await client.fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      ...buildRequestHeaders(url),
+      'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'X-Requested-With': 'XMLHttpRequest',
+      'Origin': origin,
+      'Accept': 'application/json, text/javascript, */*; q=0.01',
+    },
+    body,
+  });
+
+  const postBlock = detectBotBlock(postRes.status);
+  if (postBlock) {
+    throw Object.assign(new Error(`${postBlock} (do_koszyka_ilosc.php)`), { isBlocked: true });
+  }
+  if (!postRes.ok) {
+    throw new Error(`HTTP ${postRes.status} podczas sprawdzania koszyka mangastore.pl`);
+  }
+
+  const jsonText = await postRes.text();
+  const stock = parseMangastoreCartResponse(jsonText);
+  console.log(`  ✓ Znaleziono ilość (mangastore.pl): ${stock}`);
+
+  return { stock, items: [{ size: null, stock }], ogImage, blocked: false, error: null };
+}
+
 /**
  * Dispatcher parsowania per domena.
  * Tutaj dodajemy kolejne sklepy.
@@ -363,6 +504,17 @@ export function parseStockFromHtml(html, url, options = {}) {
   if (parser) {
     const result = parser(html, options);
     return { ...result, blocked: false, error: null };
+  }
+
+  if (domain === 'mangastore.pl') {
+    const { outOfStock, ogImage } = parseMangastoreMeta(html, url);
+    if (outOfStock) {
+      return { stock: 0, items: [{ size: null, stock: 0 }], ogImage, blocked: false, error: null };
+    }
+    throw Object.assign(
+      new Error('mangastore.pl wymaga sprawdzenia limitu koszyka przez scrapeStock()'),
+      { noRetry: true }
+    );
   }
 
   throw Object.assign(
@@ -426,6 +578,10 @@ export async function scrapeStock(url, options = {}) {
       }
 
       allBlocked = false;
+      const domain = new URL(url).hostname.replace(/^www\./, '');
+      if (domain === 'mangastore.pl') {
+        return await fetchMangastoreStock(client, url, html);
+      }
       return parseStockFromHtml(html, url, { size: options.size || '' });
     } catch (err) {
       if (!err.isBlocked) {

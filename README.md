@@ -14,6 +14,7 @@ Automatyczny monitor stanów magazynowych (liczby dostępnych egzemplarzy) produ
 Parsery ilości są przypisane per domena w [src/scraper.js](src/scraper.js):
 
 - **`sklep-dango.pl`** — odczyt dokładnej liczby sztuk z elementu `p#StanMagazynowy strong[itemprop="value"]`.
+- **`mangastore.pl`** — odczyt dokładnego limitu magazynowego przez bezpieczne zapytanie pre-flight koszyka (`/javascript/skrypty.php` → `POST /inne/do_koszyka_ilosc.php` z dużą ilością, bez dodawania produktu do koszyka; dla `out of stock` zwraca `0`).
 - **`esotiq.com`** — odczyt dokładnej liczby sztuk z pola `availability` w `#__NEXT_DATA__` (`props.pageProps.contentData.modelColor.products`).
   - Jeśli kolumna **C (`Rozmiar`)** pozostanie **pusta** — bot śledzi i wypisuje **wszystkie** rozmiary produktu ze strony.
   - Jeśli w kolumnie **C (`Rozmiar`)** wpiszesz **jeden** rozmiar (np. `S/M`) — w arkuszu zapisywana jest sama liczba bez nazwy rozmiaru.
@@ -41,9 +42,9 @@ Utwórz arkusz Google Sheets i nazwij zakładkę **`Produkty`**. W 1. wierszu us
 |---|---|---|---|
 | **A** | `Nazwa` | Ty | Dowolna nazwa produktu (wymagana) |
 | **B** | `Link` | Ty | Pełny URL strony produktu (wymagany) |
-| **C** | `Rozmiar` | Ty *(opcjonalnie)* | Np. `S/M` albo `S/M, L/XL` (dla sklepów z rozmiarami, np. `esotiq.com`; zostaw puste dla `sklep-dango.pl` lub aby śledzić wszystkie rozmiary osobno) |
+| **C** | `Rozmiar` | Ty *(opcjonalnie)* | Np. `S/M` albo `S/M, L/XL` (dla sklepów z rozmiarami, np. `esotiq.com`; zostaw puste dla `sklep-dango.pl` i `mangastore.pl` lub aby śledzić wszystkie rozmiary osobno) |
 | **D** | `Ile pozostało` | Bot | Aktualnie odczytana liczba sztuk (np. `50`, a przy wielu rozmiarach: `S/M - 39; L/XL - 34`) |
-| **E** | `Ostatnio powiadomiono przy ilości` | Bot | Ilość sztuk przy ostatnim wysłanym alercie (pilnuje progów `100 / 50 / 10`; przy wielu rozmiarach format `S/M - 39; L/XL - 34`) |
+| **E** | `Ostatnio powiadomiono przy ilości` | Bot | Ilość sztuk przy ostatnim wysłanym alercie (pilnuje progów `100 / 50 / 10 / 1`; przy wielu rozmiarach format `S/M - 39; L/XL - 34`) |
 | **F** | `Data ostatniego powiadomienia` | Bot | Data i godzina ostatniego alertu (`DD.MM.YYYY, HH:MM`, `Europe/Warsaw`; przy wielu rozmiarach format `S/M - 01.12.2026, 10:30; L/XL - ...`) |
 | **G** | `Data ostatniego sprawdzenia` | Bot | Data i godzina ostatniego sprawdzenia (`DD.MM.YYYY, HH:MM`, `Europe/Warsaw`) |
 | **H** | `Błędy z rzędu` | Bot | Licznik kolejnych błędów scrapowania (resetowany do `0` po sukcesie) |
@@ -90,6 +91,7 @@ npm test
 # 6. Szybki test pojedynczej strony na żywo
 npm run test-dango
 npm run test-esotiq
+npm run test-mangastore
 node scripts/test-esotiq.js "https://esotiq.com/pl/pl/legginsy-wet-czarny-44131-99X" "S/M"
 ```
 
@@ -104,7 +106,8 @@ stock-checker/
 │       └── check-stock.yml     # Harmonogram GitHub Actions (co godzinę)
 ├── scripts/
 │   ├── test-dango.js           # Ręczny test scrapera dla sklep-dango.pl
-│   └── test-esotiq.js          # Ręczny test scrapera dla esotiq.com
+│   ├── test-esotiq.js          # Ręczny test scrapera dla esotiq.com
+│   └── test-mangastore.js      # Ręczny test scrapera dla mangastore.pl
 ├── src/
 │   ├── discord.js              # Alerty Discord (progi, ping, wzrost, błędy, podsumowanie)
 │   ├── index.js                # Główna logika sprawdzania i reguł powiadomień
@@ -112,8 +115,8 @@ stock-checker/
 │   ├── scraper.js              # Pobieranie HTML (impit + detekcja blokad) i parsery per domena
 │   └── sheets.js               # Odczyt i zapis Google Sheets API v4
 ├── tests/
-│   ├── notification.test.js    # Testy progów 100/50/10, dziennego pingu, wzrostu i kolumn
-│   └── scraper.test.js         # Testy detekcji blokad, parserów (dango, esotiq) i retry
+│   ├── notification.test.js    # Testy progów 100/50/10/1, dziennego pingu, wzrostu i kolumn
+│   └── scraper.test.js         # Testy detekcji blokad, parserów (dango, esotiq, mangastore) i retry
 ├── .env.example                # Szablon zmiennych środowiskowych
 ├── .gitignore
 ├── package.json
@@ -125,5 +128,5 @@ stock-checker/
 ## ➕ Jak dodać kolejną domenę
 
 1. Napisz parser `parseNowySklep(html, size)` w [src/scraper.js](src/scraper.js) zwracający `{ stock, items, ogImage }` (gdzie `items` to lista `{ size, stock }`).
-2. Zarejestruj domenę w mapie `DOMAIN_PARSERS` w [src/scraper.js](src/scraper.js).
+2. Zarejestruj domenę w mapie `DOMAIN_PARSERS` w [src/scraper.js](src/scraper.js) (lub dodaj obsługę asynchroniczną w `scrapeStock`, jeśli sklep wymaga dodatkowych zapytań jak `mangastore.pl`).
 3. Dodaj przypadki testowe w [tests/scraper.test.js](tests/scraper.test.js) i opcjonalnie skrypt testowy w `scripts/`.

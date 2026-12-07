@@ -3,7 +3,13 @@
 // =============================================================================
 
 import assert from 'node:assert/strict';
-import { detectBotBlock, parseStockFromHtml, scrapeStock } from '../src/scraper.js';
+import {
+  detectBotBlock,
+  parseStockFromHtml,
+  parseMangastoreMeta,
+  parseMangastoreCartResponse,
+  scrapeStock,
+} from '../src/scraper.js';
 
 let passed = 0;
 let failed = 0;
@@ -226,6 +232,110 @@ await test('scrapeStock nie ponawia przy brakującym rozmiarze w esotiq.com', as
   assert.equal(calls, 1);
   assert.equal(result.blocked, false);
   assert.match(result.error, /Nie znaleziono rozmiaru/);
+});
+
+// =============================================================================
+// mangastore.pl
+// =============================================================================
+
+console.log('\n--- mangastore.pl ---');
+
+const mangastoreUrl = 'https://mangastore.pl/gantz-01-oprawa-twarda-p-6775.html';
+
+await test('parseMangastoreMeta wyciąga ID produktu, og:image i status dostępności', () => {
+  const html = `
+    <html>
+      <head>
+        <meta property="og:image" content="https://mangastore.pl/img/6775.jpg" />
+        <meta property="product:availability" content="in stock" />
+        <meta property="product:retailer_item_id" content="6775" />
+      </head>
+      <body><span onclick="return DoKoszyka('82231_6775','dodaj',0,0)">Dodaj</span></body>
+    </html>
+  `;
+  const meta = parseMangastoreMeta(html, mangastoreUrl);
+  assert.deepEqual(meta, {
+    productId: '6775',
+    outOfStock: false,
+    ogImage: 'https://mangastore.pl/img/6775.jpg',
+  });
+});
+
+await test('parseMangastoreCartResponse wyciąga maksymalną ilość z komunikatu JSON', () => {
+  const json = JSON.stringify([
+    {
+      komunikat: 'Aktualnie w magazynie nie ma wystarczającej ilości. Maksymalna ilość jaką można dodać do koszyka to: <b>25</b> szt.. ',
+      ilosc: 1,
+      nazwa: 'Gantz #01 (oprawa twarda)',
+      id_inputa: '',
+    },
+  ]);
+  assert.equal(parseMangastoreCartResponse(json), 25);
+});
+
+await test('scrapeStock dla mangastore.pl pobiera tok ze skrypty.php i parsuje stan z do_koszyka_ilosc.php', async () => {
+  const seen = [];
+  const result = await scrapeStock(mangastoreUrl, {
+    retryDelayMs: 0,
+    fetchImpl: async (targetUrl, init) => {
+      seen.push({ targetUrl, method: init?.method || 'GET', body: init?.body || '' });
+      if (targetUrl === mangastoreUrl) {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: async () => '<meta property="product:retailer_item_id" content="6775" /><meta property="og:image" content="https://mangastore.pl/img/6775.jpg" />',
+        };
+      }
+      if (targetUrl === 'https://mangastore.pl/javascript/skrypty.php') {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: async () => '$.post("inne/do_koszyka_ilosc.php?tok=abc123",{id:podzielId[1]});',
+        };
+      }
+      if (targetUrl === 'https://mangastore.pl/inne/do_koszyka_ilosc.php?tok=abc123') {
+        return {
+          ok: true,
+          status: 200,
+          statusText: 'OK',
+          text: async () => JSON.stringify([{ komunikat: 'Maksymalna ilość jaką można dodać do koszyka to: <b>25</b> szt..' }]),
+        };
+      }
+      throw new Error(`Nieoczekiwany URL: ${targetUrl}`);
+    },
+  });
+
+  assert.equal(seen.length, 3);
+  assert.equal(seen[2].method, 'POST');
+  assert.match(seen[2].body, /id=6775/);
+  assert.match(seen[2].body, /akcja=dodaj/);
+  assert.deepEqual(result, {
+    stock: 25,
+    items: [{ size: null, stock: 25 }],
+    ogImage: 'https://mangastore.pl/img/6775.jpg',
+    blocked: false,
+    error: null,
+  });
+});
+
+await test('scrapeStock dla mangastore.pl zwraca 0 bez zapytań koszykowych gdy meta=OutOfStock', async () => {
+  let calls = 0;
+  const result = await scrapeStock(mangastoreUrl, {
+    retryDelayMs: 0,
+    fetchImpl: async () => {
+      calls++;
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: async () => '<meta property="product:availability" content="out of stock" />',
+      };
+    },
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.stock, 0);
 });
 
 // =============================================================================

@@ -8,6 +8,7 @@
     "check:dry": "node src/index.js --dry-run",
     "test-dango": "node scripts/test-dango.js",
     "test-esotiq": "node scripts/test-esotiq.js",
+    "test-mangastore": "node scripts/test-mangastore.js",
     "test": "node tests/scraper.test.js && node tests/notification.test.js"
   },
   "dependencies": {
