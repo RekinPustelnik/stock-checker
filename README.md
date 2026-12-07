@@ -26,7 +26,7 @@ Parsery ilości są przypisane per domena w [src/scraper.js](src/scraper.js):
 1. **Pierwsze sprawdzenie (baseline):** Gdy kolumna **D (`Ile pozostało`)** jest pusta, bot zapisuje stan początkowy bez wysyłania alertu.
 2. **Spadek poniżej progów (`100`, `50`, `10`):** Jednorazowy alert przy pierwszym przekroczeniu progu w dół (przy większym przeskoku — np. ze `120` na `40` — wybierany jest najniższy nowo przekroczony próg, czyli `< 50`).
 3. **Codzienny ping przy stanie `< 10`:** Jeśli ilość utrzymuje się poniżej `10` sztuk, bot wysyła przypomnienie maksymalnie **raz na 24 godziny** (nie dubluje się z innymi alertami z tego samego sprawdzenia).
-4. **Wzrost ilości:** Alert wysyłany przy **każdym wzroście** względem poprzedniego sprawdzenia (np. uzupełnienie nakładu lub zwrot).
+4. **Wzrost ilości:** Alert wysyłany przy wzroście względem poprzedniego sprawdzenia **wyłącznie wtedy, gdy poprzednia ilość była poniżej `10`**.
 5. **Błędy i blokady antybotowe:**
    - Scraper używa `impit` (emulacja TLS/HTTP2 Chrome/Firefox + izolowany cookie jar + warmup strony głównej) oraz wykrywa blokady antybotowe (HTTP `401/403/406/429/503` lub strony challenge — nie nabijają licznika błędów).
    - Prawdziwe błędy (np. 404, nieznany rozmiar, brak selektora) zwiększają licznik w kolumnie **H (`Błędy z rzędu`)**; co **5** kolejnych błędów (`5, 10, 15...`) wysyłany jest alert na Discorda. Udane sprawdzenie zeruje licznik.

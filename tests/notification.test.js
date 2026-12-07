@@ -184,7 +184,7 @@ test('parsePolishDate obsługuje standardowy format z formatDate', () => {
 
 console.log('\n--- Wzrost ilości ---');
 
-test('powiadamia przy każdym wzroście od ostatniego sprawdzenia i aktualizuje punkt odniesienia', () => {
+test('powiadamia przy wzroście wyłącznie gdy poprzednia ilość była poniżej 10', () => {
   const t1 = new Date('2026-12-01T10:00:00Z');
   const inc1 = evaluateStockChange(
     { ileZostalo: 8, powiadomionoPrzy: 8, dataPowiadomienia: '30.11.2026, 09:00' },
@@ -195,7 +195,7 @@ test('powiadamia przy każdym wzroście od ostatniego sprawdzenia i aktualizuje 
   assert.equal(inc1.updatePayload.powiadomionoPrzy, 9);
   assert.equal(inc1.updatePayload.dataPowiadomienia, formatDate(t1));
 
-  // Wzrost ponad 100 pozwala ponownie wyłapać spadek poniżej 100
+  // Wzrost z 9 (< 10) na 105 wysyła alert i pozwala później znów wyłapać spadek < 100
   const t2 = new Date('2026-12-01T11:00:00Z');
   const inc2 = evaluateStockChange(
     { ileZostalo: 9, powiadomionoPrzy: 9, dataPowiadomienia: formatDate(t1) },
@@ -212,6 +212,41 @@ test('powiadamia przy każdym wzroście od ostatniego sprawdzenia i aktualizuje 
   );
   assert.equal(dropAgain.type, 'threshold');
   assert.equal(dropAgain.threshold, 100);
+});
+
+test('nie powiadamia przy wzroście gdy poprzednia ilość była >= 10, ale zachowuje poprawne progi przy kolejnym spadku', () => {
+  const t1 = new Date('2026-12-01T10:00:00Z');
+  const silent10 = evaluateStockChange(
+    { ileZostalo: 10, powiadomionoPrzy: 10, dataPowiadomienia: '30.11.2026, 09:00' },
+    15,
+    t1
+  );
+  assert.equal(silent10.type, 'none');
+  assert.deepEqual(silent10.updatePayload, { ileZostalo: 15 });
+
+  // Cichy wzrost 45 -> 60 (bez alertu), potem spadek 60 -> 49 nadal łapie próg < 50
+  const silent45 = evaluateStockChange(
+    { ileZostalo: 45, powiadomionoPrzy: 45, dataPowiadomienia: '30.11.2026, 09:00' },
+    60,
+    t1
+  );
+  assert.equal(silent45.type, 'none');
+
+  const dropAfterSilent = evaluateStockChange(
+    { ileZostalo: 60, powiadomionoPrzy: 45, dataPowiadomienia: '30.11.2026, 09:00' },
+    49,
+    new Date('2026-12-01T11:00:00Z')
+  );
+  assert.equal(dropAfterSilent.type, 'threshold');
+  assert.equal(dropAfterSilent.threshold, 50);
+
+  // Wahanie wewnątrz pasma (45 -> 48 -> 44) nie spamuje progiem < 50
+  const dropInsideBand = evaluateStockChange(
+    { ileZostalo: 48, powiadomionoPrzy: 45, dataPowiadomienia: '30.11.2026, 09:00' },
+    44,
+    new Date('2026-12-01T11:00:00Z')
+  );
+  assert.equal(dropInsideBand.type, 'none');
 });
 
 // =============================================================================

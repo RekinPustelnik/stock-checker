@@ -144,7 +144,10 @@ const DATE_ENTRY_FALLBACK = /^(.+?)\s*-\s*(\d{1,2}\.\d{1,2}\.\d{4}(?:[,\s]+\d{1,
  * @returns {number|null} Najniższy nowo przekroczony próg lub null
  */
 export function getThresholdToAlert(newStock, oldStock, powiadomionoPrzy) {
-  const prevRef = powiadomionoPrzy ?? oldStock;
+  const prevRef =
+    powiadomionoPrzy === null || powiadomionoPrzy === undefined
+      ? oldStock
+      : Math.max(powiadomionoPrzy, oldStock ?? -Infinity);
   if (prevRef === null || prevRef === undefined) return null;
 
   for (const threshold of ALERT_THRESHOLDS) {
@@ -194,9 +197,12 @@ export function evaluateStockChange(state, newStock, now = new Date()) {
   }
 
   if (newStock > oldStock) {
-    updatePayload.powiadomionoPrzy = newStock;
-    updatePayload.dataPowiadomienia = nowFormatted;
-    return { type: 'increase', threshold: null, oldStock, updatePayload };
+    if (oldStock < 10) {
+      updatePayload.powiadomionoPrzy = newStock;
+      updatePayload.dataPowiadomienia = nowFormatted;
+      return { type: 'increase', threshold: null, oldStock, updatePayload };
+    }
+    return { type: 'none', threshold: null, oldStock, updatePayload };
   }
 
   if (newStock < oldStock) {
