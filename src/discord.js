@@ -50,24 +50,37 @@ async function sendWebhook(payload) {
   const webhookUrl = getWebhookUrl();
   if (!webhookUrl) {
     console.warn('  ⚠ Brak DISCORD_WEBHOOK_URL — pomijam powiadomienie');
-    return;
+    return false;
   }
 
-  try {
-    const response = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await fetch(webhookUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
 
-    if (!response.ok) {
-      console.error(`  ✗ Discord webhook HTTP ${response.status}`);
-    } else {
+      if (response.status === 429 && attempt === 1) {
+        const retryAfterSec = Number(response.headers.get('retry-after')) || 2;
+        await new Promise((resolve) => setTimeout(resolve, retryAfterSec * 1000));
+        continue;
+      }
+
+      if (!response.ok) {
+        console.error(`  ✗ Discord webhook HTTP ${response.status}`);
+        return false;
+      }
+
       console.log('  ✓ Powiadomienie Discord wysłane');
+      return true;
+    } catch (err) {
+      console.error(`  ✗ Błąd Discord webhook: ${err.message}`);
+      return false;
     }
-  } catch (err) {
-    console.error(`  ✗ Błąd Discord webhook: ${err.message}`);
   }
+
+  return false;
 }
 
 function withOptionalSizeField(fields, product) {
@@ -78,14 +91,15 @@ function withOptionalSizeField(fields, product) {
 }
 
 // =============================================================================
-// 1. Alert przy przekroczeniu progu (jednorazowy: 100 / 50 / 10)
+// 1. Alert przy przekroczeniu progu (jednorazowy: 100 / 50 / 10 / 1)
 // =============================================================================
 
 /**
  * @param {object} product
  * @param {number} newStock
- * @param {number} threshold - Próg który właśnie przekroczono (100, 50 lub 10)
+ * @param {number} threshold - Próg który właśnie przekroczono (100, 50, 10 lub 1)
  * @param {string|null} ogImage
+ * @returns {Promise<boolean>}
  */
 export async function sendThresholdAlert(product, newStock, threshold, ogImage) {
   const soldOut = newStock <= 0;
@@ -111,7 +125,7 @@ export async function sendThresholdAlert(product, newStock, threshold, ogImage) 
   if (ogImage) embed.thumbnail = { url: ogImage };
   embed.author = buildAuthor(product.url);
 
-  await sendWebhook({ embeds: [embed], components: buildButtons(product.url) });
+  return sendWebhook({ embeds: [embed], components: buildButtons(product.url) });
 }
 
 // =============================================================================
@@ -122,6 +136,7 @@ export async function sendThresholdAlert(product, newStock, threshold, ogImage) 
  * @param {object} product
  * @param {number} currentStock
  * @param {string|null} ogImage
+ * @returns {Promise<boolean>}
  */
 export async function sendDailyPing(product, currentStock, ogImage) {
   const embed = {
@@ -150,7 +165,7 @@ export async function sendDailyPing(product, currentStock, ogImage) {
   if (ogImage) embed.thumbnail = { url: ogImage };
   embed.author = buildAuthor(product.url);
 
-  await sendWebhook({ embeds: [embed], components: buildButtons(product.url) });
+  return sendWebhook({ embeds: [embed], components: buildButtons(product.url) });
 }
 
 // =============================================================================
@@ -162,6 +177,7 @@ export async function sendDailyPing(product, currentStock, ogImage) {
  * @param {number} oldStock
  * @param {number} newStock
  * @param {string|null} ogImage
+ * @returns {Promise<boolean>}
  */
 export async function sendStockIncrease(product, oldStock, newStock, ogImage) {
   const diff = newStock - oldStock;
@@ -192,7 +208,7 @@ export async function sendStockIncrease(product, oldStock, newStock, ogImage) {
   if (ogImage) embed.thumbnail = { url: ogImage };
   embed.author = buildAuthor(product.url);
 
-  await sendWebhook({ embeds: [embed], components: buildButtons(product.url) });
+  return sendWebhook({ embeds: [embed], components: buildButtons(product.url) });
 }
 
 // =============================================================================
@@ -203,6 +219,7 @@ export async function sendStockIncrease(product, oldStock, newStock, ogImage) {
  * @param {object} product
  * @param {number} errorCount
  * @param {string} errorMessage
+ * @returns {Promise<boolean>}
  */
 export async function sendErrorAlert(product, errorCount, errorMessage) {
   const embed = {
@@ -230,7 +247,7 @@ export async function sendErrorAlert(product, errorCount, errorMessage) {
 
   embed.author = buildAuthor(product.url);
 
-  await sendWebhook({ embeds: [embed], components: buildButtons(product.url) });
+  return sendWebhook({ embeds: [embed], components: buildButtons(product.url) });
 }
 
 // =============================================================================
@@ -239,9 +256,10 @@ export async function sendErrorAlert(product, errorCount, errorMessage) {
 
 /**
  * @param {{ total: number, checked: number, alerts: number, blocked: number, errors: number }} stats
+ * @returns {Promise<boolean>}
  */
 export async function sendSummary(stats) {
-  if (stats.alerts === 0) return;
+  if (stats.alerts === 0) return false;
 
   const embed = {
     title: '📊 Podsumowanie sprawdzenia stanów magazynowych',
@@ -274,5 +292,5 @@ export async function sendSummary(stats) {
     ];
   }
 
-  await sendWebhook(payload);
+  return sendWebhook(payload);
 }

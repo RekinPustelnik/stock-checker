@@ -205,11 +205,20 @@ export function detectBotBlock(status, html = '') {
 // Origin warmup (zdobycie session cookies przed właściwym requestem)
 // =============================================================================
 
+const warmedOrigins = new WeakMap();
+
 async function warmupOriginCookie(client, url) {
   if (!client.cookieJar) return;
   const origin = new URL(url).origin;
-  if (client.cookieJar.getCookieString(url)) return;
 
+  let originsForClient = warmedOrigins.get(client);
+  if (!originsForClient) {
+    originsForClient = new Set();
+    warmedOrigins.set(client, originsForClient);
+  }
+  if (originsForClient.has(origin) && client.cookieJar.getCookieString(url)) return;
+
+  originsForClient.add(origin);
   try {
     await client.fetch(origin + '/', {
       headers: { 'Accept-Language': 'pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7' },
@@ -258,6 +267,60 @@ function parseDango(html) {
   return {
     stock,
     items: stock !== null ? [{ size: null, stock }] : [],
+    ogImage,
+  };
+}
+
+/**
+ * Wspólny parser dla sklepów opartych na PrestaShop (sklepwaneko.pl, komiksiarnia.pl).
+ * Czyta dokładną liczbę sztuk z pola `quantity` w atrybucie `data-product` elementu `#product-details`.
+ */
+function parsePrestashop(html, domainLabel) {
+  const $ = cheerio.load(html);
+  let ogImage = extractOgImage($);
+
+  const rawProductJson = $('#product-details').attr('data-product');
+  if (!rawProductJson) {
+    console.warn(`  ⚠ Brak #product-details[data-product] w HTML (${domainLabel})`);
+    return { stock: null, items: [], ogImage };
+  }
+
+  let productData;
+  try {
+    productData = JSON.parse(rawProductJson);
+  } catch (err) {
+    throw Object.assign(
+      new Error(`Błąd parsowania ${domainLabel} data-product: ${err.message}`),
+      { noRetry: true }
+    );
+  }
+
+  if (!ogImage) {
+    ogImage =
+      productData?.cover?.large?.url ||
+      productData?.cover?.bySize?.large_default?.url ||
+      null;
+  }
+
+  const rawQty = productData?.quantity;
+  let parsedQty = null;
+  if (typeof rawQty === 'number' && Number.isFinite(rawQty)) {
+    parsedQty = Math.trunc(rawQty);
+  } else if (typeof rawQty === 'string' && /^-?\d+$/.test(rawQty.trim())) {
+    parsedQty = parseInt(rawQty.trim(), 10);
+  }
+
+  if (parsedQty === null) {
+    console.warn(`  ⚠ Brak liczbowego pola quantity w data-product (${domainLabel})`);
+    return { stock: null, items: [], ogImage };
+  }
+
+  const stock = Math.max(0, parsedQty);
+  console.log(`  ✓ Znaleziono ilość (${domainLabel}): ${stock}`);
+
+  return {
+    stock,
+    items: [{ size: null, stock }],
     ogImage,
   };
 }
@@ -345,9 +408,12 @@ function parseEsotiq(html, size = '') {
 const DOMAIN_PARSERS = {
   'sklep-dango.pl': (html) => parseDango(html),
   'esotiq.com': (html, options) => parseEsotiq(html, options.size || ''),
+  'sklepwaneko.pl': (html) => parsePrestashop(html, 'sklepwaneko.pl'),
+  'komiksiarnia.pl': (html) => parsePrestashop(html, 'komiksiarnia.pl'),
 };
 
 const MANGASTORE_PROBE_QUANTITY = '999999';
+const mangastoreTokenCache = new WeakMap();
 
 /**
  * Wyciąga metadane produktu z HTML mangastore.pl (ID produktu, og:image oraz czy jest OutOfStock).
@@ -408,26 +474,9 @@ export function parseMangastoreCartResponse(jsonText) {
   );
 }
 
-/**
- * Pobiera stan magazynowy produktu na mangastore.pl poprzez:
- * 1. Sprawdzenie metadanych HTML (OutOfStock / ID produktu)
- * 2. Pobranie tokenu `tok` z `/javascript/skrypty.php` w tej samej sesji ciasteczek
- * 3. Zapytanie pre-flight POST `/inne/do_koszyka_ilosc.php?tok=...` z dużą ilością
- */
-async function fetchMangastoreStock(client, url, html) {
-  const { productId, outOfStock, ogImage } = parseMangastoreMeta(html, url);
-
-  if (outOfStock) {
-    console.log('  ✓ Znaleziono ilość (mangastore.pl, OutOfStock): 0');
-    return { stock: 0, items: [{ size: null, stock: 0 }], ogImage, blocked: false, error: null };
-  }
-
-  if (!productId) {
-    throw Object.assign(
-      new Error('Nie znaleziono ID produktu na stronie mangastore.pl'),
-      { noRetry: true }
-    );
-  }
+async function resolveMangastoreToken(client, url) {
+  const cached = mangastoreTokenCache.get(client);
+  if (cached) return cached;
 
   const origin = new URL(url).origin;
   const jsUrl = `${origin}/javascript/skrypty.php`;
@@ -453,6 +502,33 @@ async function fetchMangastoreStock(client, url, html) {
   }
 
   const tok = tokMatch[1];
+  mangastoreTokenCache.set(client, tok);
+  return tok;
+}
+
+/**
+ * Pobiera stan magazynowy produktu na mangastore.pl poprzez:
+ * 1. Sprawdzenie metadanych HTML (OutOfStock / ID produktu)
+ * 2. Pobranie tokenu `tok` z `/javascript/skrypty.php` w tej samej sesji ciasteczek
+ * 3. Zapytanie pre-flight POST `/inne/do_koszyka_ilosc.php?tok=...` z dużą ilością
+ */
+async function fetchMangastoreStock(client, url, html) {
+  const { productId, outOfStock, ogImage } = parseMangastoreMeta(html, url);
+
+  if (outOfStock) {
+    console.log('  ✓ Znaleziono ilość (mangastore.pl, OutOfStock): 0');
+    return { stock: 0, items: [{ size: null, stock: 0 }], ogImage, blocked: false, error: null };
+  }
+
+  if (!productId) {
+    throw Object.assign(
+      new Error('Nie znaleziono ID produktu na stronie mangastore.pl'),
+      { noRetry: true }
+    );
+  }
+
+  const origin = new URL(url).origin;
+  const tok = await resolveMangastoreToken(client, url);
   const endpoint = `${origin}/inne/do_koszyka_ilosc.php?tok=${tok}`;
   const body = new URLSearchParams({
     id: productId,
@@ -475,9 +551,11 @@ async function fetchMangastoreStock(client, url, html) {
 
   const postBlock = detectBotBlock(postRes.status);
   if (postBlock) {
+    mangastoreTokenCache.delete(client);
     throw Object.assign(new Error(`${postBlock} (do_koszyka_ilosc.php)`), { isBlocked: true });
   }
   if (!postRes.ok) {
+    mangastoreTokenCache.delete(client);
     throw new Error(`HTTP ${postRes.status} podczas sprawdzania koszyka mangastore.pl`);
   }
 
@@ -549,6 +627,10 @@ export async function scrapeStock(url, options = {}) {
     const client = customFetch ? { fetch: customFetch, cookieJar: null } : getHttpClient(profile);
 
     try {
+      if (!customFetch) {
+        await warmupOriginCookie(client, url);
+      }
+
       const response = await client.fetch(url, {
         headers: buildRequestHeaders(url),
       });
@@ -598,10 +680,6 @@ export async function scrapeStock(url, options = {}) {
         const delay = getRetryDelay();
         if (delay > 0) {
           await new Promise((resolve) => setTimeout(resolve, delay));
-        }
-        if (err.isBlocked && !customFetch) {
-          const nextProfile = BROWSER_PROFILES[attempt % BROWSER_PROFILES.length];
-          await warmupOriginCookie(getHttpClient(nextProfile), url);
         }
       }
     }

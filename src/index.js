@@ -206,7 +206,7 @@ export function evaluateStockChange(state, newStock, now = new Date()) {
     return { type: 'none', threshold: null, oldStock, updatePayload };
   }
 
-  if (newStock < oldStock) {
+  if (newStock <= oldStock) {
     const threshold = getThresholdToAlert(newStock, oldStock, oldNotified);
     if (threshold !== null) {
       updatePayload.powiadomionoPrzy = newStock;
@@ -224,6 +224,58 @@ export function evaluateStockChange(state, newStock, now = new Date()) {
   return { type: 'none', threshold: null, oldStock, updatePayload };
 }
 
+function buildUpdatePayloadFromDecisions(decisions, isMulti, failedKeys = new Set()) {
+  if (!isMulti) {
+    const d = decisions[0];
+    const key = (d.size || '').toLowerCase();
+    const failed = failedKeys.has(key);
+    const effectiveNotified = failed
+      ? d.oldNotified
+      : (d.updatePayload.powiadomionoPrzy ?? d.oldNotified);
+    const effectiveDate = failed
+      ? d.oldDate
+      : (d.updatePayload.dataPowiadomienia ?? d.oldDate);
+
+    return {
+      ileZostalo: d.newStock,
+      powiadomionoPrzy: effectiveNotified !== null && effectiveNotified !== undefined ? effectiveNotified : '',
+      dataPowiadomienia: effectiveDate || '',
+    };
+  }
+
+  const dParts = [];
+  const eParts = [];
+  const fParts = [];
+
+  for (const d of decisions) {
+    const label = String(d.size || '');
+    const key = label.toLowerCase();
+    const failed = failedKeys.has(key);
+
+    dParts.push(`${label} - ${d.newStock}`);
+
+    const effectiveNotified = failed
+      ? d.oldNotified
+      : (d.updatePayload.powiadomionoPrzy ?? d.oldNotified);
+    if (effectiveNotified !== null && effectiveNotified !== undefined) {
+      eParts.push(`${label} - ${effectiveNotified}`);
+    }
+
+    const effectiveDate = failed
+      ? d.oldDate
+      : (d.updatePayload.dataPowiadomienia ?? d.oldDate);
+    if (effectiveDate) {
+      fParts.push(`${label} - ${effectiveDate}`);
+    }
+  }
+
+  return {
+    ileZostalo: dParts.join('; '),
+    powiadomionoPrzy: eParts.join('; '),
+    dataPowiadomienia: fParts.join('; '),
+  };
+}
+
 /**
  * Wylicza decyzje powiadomień oraz docelowe wartości kolumn D, E, F dla jednego lub wielu rozmiarów.
  * - Gdy `items.length === 1`: format skalarny (sama liczba/data bez nazwy rozmiaru).
@@ -232,7 +284,6 @@ export function evaluateStockChange(state, newStock, now = new Date()) {
  * @param {{ rozmiar?: string, ileZostalo?: string|number|null, powiadomionoPrzy?: string|number|null, dataPowiadomienia?: string }} product
  * @param {Array<{ size: string|null, stock: number }>} items
  * @param {Date} [now=new Date()]
- * @returns {{ alerts: Array<{ type: string, size: string, oldStock: number|null, newStock: number, threshold: number|null }>, decisions: Array<object>, updatePayload: { ileZostalo: number|string, powiadomionoPrzy: number|string, dataPowiadomienia: string } }}
  */
 export function evaluateStockItems(product, items, now = new Date()) {
   const stockField = parseSizeField(product.ileZostalo, parseStockNumber, NUMERIC_ENTRY_FALLBACK);
@@ -256,14 +307,19 @@ export function evaluateStockItems(product, items, now = new Date()) {
       now
     );
 
-    const effectiveNotified = decision.updatePayload.powiadomionoPrzy ?? oldNotified;
-    const effectiveDate = decision.updatePayload.dataPowiadomienia ?? oldDate;
+    decisions.push({
+      size: item.size || '',
+      newStock: item.stock,
+      oldNotified,
+      oldDate,
+      ...decision,
+    });
 
-    decisions.push({ size: item.size || '', newStock: item.stock, ...decision });
     if (decision.type === 'increase' || decision.type === 'threshold' || decision.type === 'daily_ping') {
       alerts.push({
         type: decision.type,
         size: item.size || product.rozmiar || '',
+        decisionKey: (item.size || '').toLowerCase(),
         oldStock: decision.oldStock,
         newStock: item.stock,
         threshold: decision.threshold,
@@ -273,17 +329,10 @@ export function evaluateStockItems(product, items, now = new Date()) {
     return {
       alerts,
       decisions,
-      updatePayload: {
-        ileZostalo: item.stock,
-        powiadomionoPrzy: effectiveNotified !== null && effectiveNotified !== undefined ? effectiveNotified : '',
-        dataPowiadomienia: effectiveDate || '',
-      },
+      isMulti: false,
+      updatePayload: buildUpdatePayloadFromDecisions(decisions, false),
     };
   }
-
-  const dParts = [];
-  const eParts = [];
-  const fParts = [];
 
   for (const item of items) {
     const label = String(item.size || '');
@@ -298,23 +347,19 @@ export function evaluateStockItems(product, items, now = new Date()) {
       now
     );
 
-    dParts.push(`${label} - ${item.stock}`);
+    decisions.push({
+      size: label,
+      newStock: item.stock,
+      oldNotified,
+      oldDate,
+      ...decision,
+    });
 
-    const effectiveNotified = decision.updatePayload.powiadomionoPrzy ?? oldNotified;
-    if (effectiveNotified !== null && effectiveNotified !== undefined) {
-      eParts.push(`${label} - ${effectiveNotified}`);
-    }
-
-    const effectiveDate = decision.updatePayload.dataPowiadomienia ?? oldDate;
-    if (effectiveDate) {
-      fParts.push(`${label} - ${effectiveDate}`);
-    }
-
-    decisions.push({ size: label, newStock: item.stock, ...decision });
     if (decision.type === 'increase' || decision.type === 'threshold' || decision.type === 'daily_ping') {
       alerts.push({
         type: decision.type,
         size: label,
+        decisionKey: key,
         oldStock: decision.oldStock,
         newStock: item.stock,
         threshold: decision.threshold,
@@ -325,11 +370,8 @@ export function evaluateStockItems(product, items, now = new Date()) {
   return {
     alerts,
     decisions,
-    updatePayload: {
-      ileZostalo: dParts.join('; '),
-      powiadomionoPrzy: eParts.join('; '),
-      dataPowiadomienia: fParts.join('; '),
-    },
+    isMulti: true,
+    updatePayload: buildUpdatePayloadFromDecisions(decisions, true),
   };
 }
 
@@ -440,34 +482,48 @@ async function main() {
       }
     }
 
+    const failedAlertKeys = new Set();
+
     for (const alert of evaluation.alerts) {
-      stats.alerts++;
       const productForDiscord = alert.size ? { ...product, rozmiar: alert.size } : product;
 
       if (!isDryRun) {
+        let sent = false;
         if (alert.type === 'increase') {
-          await sendStockIncrease(productForDiscord, alert.oldStock, alert.newStock, result.ogImage);
+          sent = await sendStockIncrease(productForDiscord, alert.oldStock, alert.newStock, result.ogImage);
         } else if (alert.type === 'threshold') {
-          await sendThresholdAlert(productForDiscord, alert.newStock, alert.threshold, result.ogImage);
+          sent = await sendThresholdAlert(productForDiscord, alert.newStock, alert.threshold, result.ogImage);
         } else if (alert.type === 'daily_ping') {
-          await sendDailyPing(productForDiscord, alert.newStock, result.ogImage);
+          sent = await sendDailyPing(productForDiscord, alert.newStock, result.ogImage);
+        }
+
+        if (sent) {
+          stats.alerts++;
+        } else {
+          failedAlertKeys.add(alert.decisionKey);
         }
       } else {
+        stats.alerts++;
         console.log(`  [DRY-RUN] Alert (${alert.type}, rozmiar="${alert.size || '-'}", ilość=${alert.newStock})`);
       }
     }
 
+    const finalUpdatePayload =
+      failedAlertKeys.size > 0
+        ? buildUpdatePayloadFromDecisions(evaluation.decisions, evaluation.isMulti, failedAlertKeys)
+        : evaluation.updatePayload;
+
     // ── Zapis do Sheets ──────────────────────────────────────────────────────
     if (!isDryRun) {
       try {
-        await updateStock(product.row, evaluation.updatePayload);
+        await updateStock(product.row, finalUpdatePayload);
         console.log(`  ✓ Arkusz zaktualizowany`);
       } catch (err) {
         console.error(`  ✗ Błąd zapisu do Sheets: ${err.message}`);
         stats.errors++;
       }
     } else {
-      console.log(`  [DRY-RUN] Zapis: ${JSON.stringify(evaluation.updatePayload)}`);
+      console.log(`  [DRY-RUN] Zapis: ${JSON.stringify(finalUpdatePayload)}`);
     }
 
     // Krótka przerwa między produktami

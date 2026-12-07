@@ -113,6 +113,56 @@ await test('rzuca błąd dla nieznanej domeny', () => {
 });
 
 // =============================================================================
+// parseStockFromHtml — PrestaShop (sklepwaneko.pl, komiksiarnia.pl)
+// =============================================================================
+
+console.log('\n--- parseStockFromHtml (PrestaShop: sklepwaneko.pl, komiksiarnia.pl) ---');
+
+const wanekoUrl = 'https://sklepwaneko.pl/manhwa/kotori/100-perfect-girl/18234-100-perfect-girl-01.html';
+const komiksiarniaUrl = 'https://komiksiarnia.pl/index.php?id_product=22817&rewrite=witchblade-tom-1-2&controller=product';
+
+await test('parsuje ilość i og:image z data-product dla sklepwaneko.pl', () => {
+  const dataProduct = JSON.stringify({
+    id: 18234,
+    quantity: 3,
+    allow_oosp: 0,
+    cover: { large: { url: 'https://sklepwaneko.pl/71105-large_default/100-perfect-girl-01.jpg' } },
+  }).replace(/"/g, '&quot;');
+
+  const html = `
+    <html>
+      <body>
+        <div id="product-details" data-product="${dataProduct}"></div>
+      </body>
+    </html>
+  `;
+  const result = parseStockFromHtml(html, wanekoUrl);
+  assert.equal(result.stock, 3);
+  assert.deepEqual(result.items, [{ size: null, stock: 3 }]);
+  assert.equal(result.ogImage, 'https://sklepwaneko.pl/71105-large_default/100-perfect-girl-01.jpg');
+});
+
+await test('parsuje ilość dla komiksiarnia.pl i normalizuje ujemny stan (allow_oosp) do 0', () => {
+  const htmlOk = `
+    <html>
+      <head><meta property="og:image" content="https://komiksiarnia.pl/img/witchblade.jpg" /></head>
+      <body><div id="product-details" data-product='{"id":22817,"quantity":7}'></div></body>
+    </html>
+  `;
+  const resOk = parseStockFromHtml(htmlOk, komiksiarniaUrl);
+  assert.equal(resOk.stock, 7);
+  assert.equal(resOk.ogImage, 'https://komiksiarnia.pl/img/witchblade.jpg');
+
+  const htmlNeg = `<div id="product-details" data-product='{"id":22817,"quantity":-2}'></div>`;
+  assert.equal(parseStockFromHtml(htmlNeg, komiksiarniaUrl).stock, 0);
+});
+
+await test('zwraca null gdy brak #product-details w PrestaShop', () => {
+  const res = parseStockFromHtml('<html><body>Brak danych</body></html>', komiksiarniaUrl);
+  assert.equal(res.stock, null);
+});
+
+// =============================================================================
 // parseStockFromHtml — esotiq.com
 // =============================================================================
 

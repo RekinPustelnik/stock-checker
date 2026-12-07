@@ -15,6 +15,9 @@ export const COLUMNS = {
   BLEDY_Z_RZEDU: 7,      // H — licznik błędów scrapowania
 };
 
+let cachedSheetsClient = null;
+let resolvedSheetPrefix = 'Produkty!';
+
 // =============================================================================
 // Auth
 // =============================================================================
@@ -36,8 +39,11 @@ function getAuth() {
 }
 
 async function getSheetsClient() {
-  const auth = getAuth();
-  return google.sheets({ version: 'v4', auth });
+  if (!cachedSheetsClient) {
+    const auth = getAuth();
+    cachedSheetsClient = google.sheets({ version: 'v4', auth });
+  }
+  return cachedSheetsClient;
 }
 
 // =============================================================================
@@ -52,14 +58,16 @@ export async function getProducts() {
   try {
     response = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: 'Produkty!A2:H1000',
+      range: 'Produkty!A2:H',
     });
-  } catch (err) {
-    console.warn(`  ⚠ Próba pobrania z 'Produkty!' nieudana, spadek do starej metody (Arkusz1).`);
+    resolvedSheetPrefix = 'Produkty!';
+  } catch {
+    console.warn(`  ⚠ Próba pobrania z 'Produkty!' nieudana, używam domyślnego arkusza.`);
     response = await sheets.spreadsheets.values.get({
       spreadsheetId,
-      range: 'A2:H1000',
+      range: 'A2:H',
     });
+    resolvedSheetPrefix = '';
   }
 
   const rows = response.data.values || [];
@@ -93,14 +101,14 @@ function cleanCellString(val) {
  * Resetuje licznik błędów do 0.
  *
  * @param {number} row - Numer wiersza w arkuszu (od 2)
- * @param {{ ileZostalo: number, powiadomionoPrzy?: number, dataPowiadomienia?: string }} updates
+ * @param {{ ileZostalo: number|string, powiadomionoPrzy?: number|string, dataPowiadomienia?: string }} updates
  */
 export async function updateStock(row, updates) {
   const sheets = await getSheetsClient();
   const spreadsheetId = process.env.SPREADSHEET_ID;
 
   const now = formatDate(new Date());
-  const prefix = 'Produkty!';
+  const prefix = resolvedSheetPrefix;
 
   const data = [
     { range: `${prefix}D${row}`, values: [[updates.ileZostalo]] },
@@ -118,7 +126,7 @@ export async function updateStock(row, updates) {
   await sheets.spreadsheets.values.batchUpdate({
     spreadsheetId,
     requestBody: {
-      valueInputOption: 'USER_ENTERED',
+      valueInputOption: 'RAW',
       data,
     },
   });
@@ -137,12 +145,12 @@ export async function incrementErrorCount(row, currentCount) {
 
   const newCount = currentCount + 1;
   const now = formatDate(new Date());
-  const prefix = 'Produkty!';
+  const prefix = resolvedSheetPrefix;
 
   await sheets.spreadsheets.values.batchUpdate({
     spreadsheetId,
     requestBody: {
-      valueInputOption: 'USER_ENTERED',
+      valueInputOption: 'RAW',
       data: [
         { range: `${prefix}G${row}`, values: [[now]] },
         { range: `${prefix}H${row}`, values: [[newCount]] },
