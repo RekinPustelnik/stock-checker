@@ -24,8 +24,8 @@ Parsery ilości są przypisane per domena w [src/scraper.js](src/scraper.js):
 ## 🔔 Reguły powiadomień
 
 1. **Pierwsze sprawdzenie (baseline):** Gdy kolumna **D (`Ile pozostało`)** jest pusta, bot zapisuje stan początkowy bez wysyłania alertu.
-2. **Spadek poniżej progów (`100`, `50`, `10`):** Jednorazowy alert przy pierwszym przekroczeniu progu w dół (przy większym przeskoku — np. ze `120` na `40` — wybierany jest najniższy nowo przekroczony próg, czyli `< 50`).
-3. **Codzienny ping przy stanie `< 10`:** Jeśli ilość utrzymuje się poniżej `10` sztuk, bot wysyła przypomnienie maksymalnie **raz na 24 godziny** (nie dubluje się z innymi alertami z tego samego sprawdzenia).
+2. **Spadek poniżej progów (`100`, `50`, `10`, `1`):** Jednorazowy alert przy pierwszym przekroczeniu progu w dół (spadek do `0` wysyła alert `Wyprzedane!`; przy większym przeskoku — np. ze `120` na `40` — wybierany jest najniższy nowo przekroczony próg, czyli `< 50`).
+3. **Codzienny ping przy stanie `1–9` (`0 < ilość < 10`):** Jeśli ilość utrzymuje się w zakresie `1–9` sztuk, bot wysyła przypomnienie maksymalnie **raz na 24 godziny** (nie dubluje się z innymi alertami z tego samego sprawdzenia; dla `0` nie pinguje codziennie).
 4. **Wzrost ilości:** Alert wysyłany przy wzroście względem poprzedniego sprawdzenia **wyłącznie wtedy, gdy poprzednia ilość była poniżej `10`**.
 5. **Błędy i blokady antybotowe:**
    - Scraper używa `impit` (emulacja TLS/HTTP2 Chrome/Firefox + izolowany cookie jar + warmup strony głównej) oraz wykrywa blokady antybotowe (HTTP `401/403/406/429/503` lub strony challenge — nie nabijają licznika błędów).

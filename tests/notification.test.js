@@ -66,8 +66,8 @@ test('pierwsze sprawdzenie zapisuje baseline bez alertu', () => {
   assert.deepEqual(res.updatePayload, { ileZostalo: 52 });
 });
 
-test('spadek poniżej 100, 50 i 10 powiadamia dokładnie raz na każdy próg', () => {
-  assert.deepEqual(ALERT_THRESHOLDS, [10, 50, 100]);
+test('spadek poniżej 100, 50, 10 i 1 (wyprzedane) powiadamia dokładnie raz na każdy próg', () => {
+  assert.deepEqual(ALERT_THRESHOLDS, [1, 10, 50, 100]);
 
   const t1 = new Date('2026-12-01T10:00:00Z');
   // 105 -> 99: alert < 100
@@ -165,11 +165,12 @@ test('wysyła codzienny ping gdy ilość < 10 i minęło dokładnie 24h', () => 
   assert.equal(res.updatePayload.dataPowiadomienia, formatDate(after24h));
 });
 
-test('nie wysyła dziennego pingu gdy ilość >= 10 nawet po > 24h', () => {
+test('nie wysyła dziennego pingu gdy ilość >= 10 lub <= 0 nawet po > 24h', () => {
   const lastNotif = new Date('2026-12-01T10:00:00Z');
   const after48h = new Date(lastNotif.getTime() + 2 * DAILY_PING_INTERVAL_MS);
 
   assert.equal(shouldSendDailyPing(10, formatDate(lastNotif), after48h), false);
+  assert.equal(shouldSendDailyPing(0, formatDate(lastNotif), after48h), false);
 });
 
 test('parsePolishDate obsługuje standardowy format z formatDate', () => {

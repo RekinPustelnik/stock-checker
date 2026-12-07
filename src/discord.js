@@ -88,25 +88,22 @@ function withOptionalSizeField(fields, product) {
  * @param {string|null} ogImage
  */
 export async function sendThresholdAlert(product, newStock, threshold, ogImage) {
+  const soldOut = newStock <= 0;
+
+  const fields = soldOut
+    ? [{ name: '📦 Aktualna ilość', value: '**0 egz.**', inline: true }]
+    : [
+        { name: '📦 Aktualna ilość', value: `**${newStock} egz.**`, inline: true },
+        { name: '🚨 Przekroczony próg', value: `< ${threshold} egz.`, inline: true },
+      ];
+
   const embed = {
-    title: `⚠️ Zostało mniej niż ${threshold} egz.!`,
+    title: soldOut ? '❌ Wyprzedane!' : `⚠️ Zostało mniej niż ${threshold} egz.!`,
     description: `**[${product.nazwa}](${product.url})**`,
-    color: threshold <= 10 ? 0xff0000 : threshold <= 50 ? 0xff9800 : 0xffc107,
-    fields: withOptionalSizeField(
-      [
-        {
-          name: '📦 Aktualna ilość',
-          value: `**${newStock} egz.**`,
-          inline: true,
-        },
-        {
-          name: '🚨 Przekroczony próg',
-          value: `< ${threshold} egz.`,
-          inline: true,
-        },
-      ],
-      product
-    ),
+    color: soldOut
+      ? 0xb71c1c
+      : threshold <= 10 ? 0xff0000 : threshold <= 50 ? 0xff9800 : 0xffc107,
+    fields: withOptionalSizeField(fields, product),
     footer: { text: 'Stock Checker' },
     timestamp: new Date().toISOString(),
   };
