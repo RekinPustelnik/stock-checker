@@ -20,7 +20,7 @@ const FALLBACK_USER_AGENTS = [
 ];
 
 // =============================================================================
-// Cookie Jar
+// Cookie Jar (kompatybilny z tough-cookie / impit)
 // =============================================================================
 
 export function createCookieJar() {
@@ -30,63 +30,67 @@ export function createCookieJar() {
     hostname === cookieDomain || hostname.endsWith('.' + cookieDomain);
 
   return {
-    setCookie(rawCookie, url) {
-      if (!rawCookie || !url) return;
-      let host;
-      try {
-        host = new URL(url).hostname.toLowerCase();
-      } catch {
-        return;
-      }
+    setCookie(rawCookie, url, cb) {
+      if (rawCookie && url) {
+        let host = '';
+        try {
+          host = new URL(url).hostname.toLowerCase();
+        } catch {}
 
-      const segments = rawCookie.split(';').map((s) => s.trim()).filter(Boolean);
-      const eqIdx = segments[0]?.indexOf('=') ?? -1;
-      if (eqIdx <= 0) return;
+        if (host) {
+          const segments = String(rawCookie).split(';').map((s) => s.trim()).filter(Boolean);
+          const eqIdx = segments[0]?.indexOf('=') ?? -1;
+          if (eqIdx > 0) {
+            const name = segments[0].slice(0, eqIdx).trim();
+            const value = segments[0].slice(eqIdx + 1).trim();
 
-      const name = segments[0].slice(0, eqIdx).trim();
-      const value = segments[0].slice(eqIdx + 1).trim();
+            let domain = host;
+            let expired = value === '';
+            for (const attr of segments.slice(1)) {
+              const [rawKey, ...rawVal] = attr.split('=');
+              const key = rawKey.toLowerCase();
+              const attrVal = rawVal.join('=').trim();
+              if (key === 'domain' && attrVal) {
+                const cleanDomain = attrVal.replace(/^\./, '').toLowerCase();
+                if (matchesDomain(host, cleanDomain)) {
+                  domain = cleanDomain;
+                }
+              } else if (key === 'max-age' && Number(attrVal) <= 0) {
+                expired = true;
+              }
+            }
 
-      let domain = host;
-      let expired = value === '';
-      for (const attr of segments.slice(1)) {
-        const [rawKey, ...rawVal] = attr.split('=');
-        const key = rawKey.toLowerCase();
-        const attrVal = rawVal.join('=').trim();
-        if (key === 'domain' && attrVal) {
-          const cleanDomain = attrVal.replace(/^\./, '').toLowerCase();
-          if (matchesDomain(host, cleanDomain)) {
-            domain = cleanDomain;
+            if (!store.has(domain)) store.set(domain, new Map());
+            if (expired) {
+              store.get(domain).delete(name);
+            } else {
+              store.get(domain).set(name, value);
+            }
           }
-        } else if (key === 'max-age' && Number(attrVal) <= 0) {
-          expired = true;
         }
       }
 
-      if (!store.has(domain)) store.set(domain, new Map());
-      if (expired) {
-        store.get(domain).delete(name);
-      } else {
-        store.get(domain).set(name, value);
-      }
+      if (typeof cb === 'function') cb(null);
+      return Promise.resolve();
     },
 
-    getCookieString(url) {
-      let host;
+    getCookieString(url, cb) {
+      let result = '';
       try {
-        host = new URL(url).hostname.toLowerCase();
-      } catch {
-        return '';
-      }
-
-      const pairs = [];
-      for (const [domain, cookies] of store.entries()) {
-        if (matchesDomain(host, domain)) {
-          for (const [name, value] of cookies.entries()) {
-            pairs.push(`${name}=${value}`);
+        const host = new URL(url).hostname.toLowerCase();
+        const pairs = [];
+        for (const [domain, cookies] of store.entries()) {
+          if (matchesDomain(host, domain)) {
+            for (const [name, value] of cookies.entries()) {
+              pairs.push(`${name}=${value}`);
+            }
           }
         }
-      }
-      return pairs.join('; ');
+        result = pairs.join('; ');
+      } catch {}
+
+      if (typeof cb === 'function') cb(null, result);
+      return Promise.resolve(result);
     },
   };
 }
@@ -102,7 +106,8 @@ function getHttpClient(profile) {
     return clients.get(profile);
   }
 
-  let client;
+  let client = null;
+
   try {
     const cookieJar = createCookieJar();
     const impit = new Impit({
@@ -116,8 +121,24 @@ function getHttpClient(profile) {
       cookieJar,
       fetch: (url, init) => impit.fetch(url, init),
     };
-  } catch {
-    // Fallback: Node fetch z pełnymi nagłówkami przeglądarki
+  } catch (errWithJar) {
+    try {
+      const impit = new Impit({
+        browser: profile,
+        timeout: TIMEOUT_MS,
+        followRedirects: true,
+      });
+      client = {
+        profile,
+        cookieJar: null,
+        fetch: (url, init) => impit.fetch(url, init),
+      };
+    } catch (errNoJar) {
+      console.warn(`  ⚠ Nie udało się zainicjalizować impit (${profile}): ${errNoJar.message} — używam Node fetch`);
+    }
+  }
+
+  if (!client) {
     const ua = profile === 'firefox' ? FALLBACK_USER_AGENTS[1] : FALLBACK_USER_AGENTS[0];
     client = {
       profile,
@@ -133,11 +154,8 @@ function getHttpClient(profile) {
             'DNT': '1',
             'Sec-Fetch-Dest': 'document',
             'Sec-Fetch-Mode': 'navigate',
-            'Sec-Fetch-Site': 'same-origin',
+            'Sec-Fetch-Site': 'none',
             'Sec-Fetch-User': '?1',
-            'Sec-CH-UA': '"Chromium";v="136", "Google Chrome";v="136", "Not-A.Brand";v="8"',
-            'Sec-CH-UA-Mobile': '?0',
-            'Sec-CH-UA-Platform': '"Windows"',
             'Cache-Control': 'max-age=0',
             ...(init?.headers || {}),
           },
@@ -151,11 +169,9 @@ function getHttpClient(profile) {
   return client;
 }
 
-function buildRequestHeaders(url) {
-  const origin = new URL(url).origin;
+function buildNavigationHeaders() {
   return {
     'Accept-Language': 'pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7',
-    'Referer': origin + '/',
   };
 }
 
@@ -199,33 +215,6 @@ export function detectBotBlock(status, html = '') {
   }
 
   return null;
-}
-
-// =============================================================================
-// Origin warmup (zdobycie session cookies przed właściwym requestem)
-// =============================================================================
-
-const warmedOrigins = new WeakMap();
-
-async function warmupOriginCookie(client, url) {
-  if (!client.cookieJar) return;
-  const origin = new URL(url).origin;
-
-  let originsForClient = warmedOrigins.get(client);
-  if (!originsForClient) {
-    originsForClient = new Set();
-    warmedOrigins.set(client, originsForClient);
-  }
-  if (originsForClient.has(origin) && client.cookieJar.getCookieString(url)) return;
-
-  originsForClient.add(origin);
-  try {
-    await client.fetch(origin + '/', {
-      headers: { 'Accept-Language': 'pl-PL,pl;q=0.9,en-US;q=0.8,en;q=0.7' },
-    });
-  } catch {
-    // Best-effort warmup only
-  }
 }
 
 // =============================================================================
@@ -481,7 +470,10 @@ async function resolveMangastoreToken(client, url) {
   const origin = new URL(url).origin;
   const jsUrl = `${origin}/javascript/skrypty.php`;
   const jsRes = await client.fetch(jsUrl, {
-    headers: buildRequestHeaders(url),
+    headers: {
+      ...buildNavigationHeaders(),
+      'Referer': url,
+    },
   });
 
   const jsBlock = detectBotBlock(jsRes.status);
@@ -540,7 +532,8 @@ async function fetchMangastoreStock(client, url, html) {
   const postRes = await client.fetch(endpoint, {
     method: 'POST',
     headers: {
-      ...buildRequestHeaders(url),
+      ...buildNavigationHeaders(),
+      'Referer': url,
       'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
       'X-Requested-With': 'XMLHttpRequest',
       'Origin': origin,
@@ -627,12 +620,8 @@ export async function scrapeStock(url, options = {}) {
     const client = customFetch ? { fetch: customFetch, cookieJar: null } : getHttpClient(profile);
 
     try {
-      if (!customFetch) {
-        await warmupOriginCookie(client, url);
-      }
-
       const response = await client.fetch(url, {
-        headers: buildRequestHeaders(url),
+        headers: buildNavigationHeaders(),
       });
 
       const blockFromStatus = detectBotBlock(response.status);
