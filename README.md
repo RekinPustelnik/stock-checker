@@ -26,7 +26,7 @@ Parsery ilości są przypisane per domena w [src/scraper.js](src/scraper.js):
 
 1. **Pierwsze sprawdzenie (baseline):** Gdy kolumna **D (`Ile pozostało`)** jest pusta, bot zapisuje stan początkowy bez wysyłania alertu.
 2. **Spadek poniżej progów (`100`, `50`, `10`, `1`):** Jednorazowy alert przy pierwszym przekroczeniu progu w dół (spadek do `0` wysyła alert `Wyprzedane!`; przy większym przeskoku — np. ze `120` na `40` — wybierany jest najniższy nowo przekroczony próg, czyli `< 50`).
-3. **Codzienny ping przy stanie `1–9` (`0 < ilość < 10`):** Jeśli ilość utrzymuje się w zakresie `1–9` sztuk, bot wysyła przypomnienie maksymalnie **raz na 24 godziny** (nie dubluje się z innymi alertami z tego samego sprawdzenia; dla `0` nie pinguje codziennie).
+3. **Każdy spadek poniżej `10` (`0 < ilość < 10`):** Gdy ilość jest w zakresie `1–9` i jest niższa niż przy poprzednim sprawdzeniu (np. `8 → 7`), bot wysyła alert `Stan spadł!` przy **każdym** takim spadku. Gdy ilość się nie zmienia, alertu nie ma (nie ma już codziennego przypomnienia). Przekroczenie progu `10` (np. `12 → 8`) i wyprzedanie (`→ 0`) mają własne alerty z reguły 2 i nie dublują się z tym.
 4. **Wzrost ilości:** Alert wysyłany przy wzroście względem poprzedniego sprawdzenia **wyłącznie wtedy, gdy poprzednia ilość była poniżej `10`**.
 5. **Błędy i blokady antybotowe:**
    - Scraper używa `impit` (emulacja TLS/HTTP2 Chrome/Firefox + izolowany cookie jar + warmup strony głównej) oraz wykrywa blokady antybotowe (HTTP `401/403/406/429/503` lub strony challenge — nie nabijają licznika błędów).
@@ -109,13 +109,13 @@ stock-checker/
 │   ├── test-esotiq.js          # Ręczny test scrapera dla esotiq.com
 │   └── test-mangastore.js      # Ręczny test scrapera dla mangastore.pl
 ├── src/
-│   ├── discord.js              # Alerty Discord (progi, ping, wzrost, błędy, podsumowanie)
+│   ├── discord.js              # Alerty Discord (progi, spadki <10, wzrost, błędy, podsumowanie)
 │   ├── index.js                # Główna logika sprawdzania i reguł powiadomień
 │   ├── matcher.js              # Dopasowywanie rozmiarów (dokładne i listy po przecinku)
 │   ├── scraper.js              # Pobieranie HTML (impit + detekcja blokad) i parsery per domena
 │   └── sheets.js               # Odczyt i zapis Google Sheets API v4
 ├── tests/
-│   ├── notification.test.js    # Testy progów 100/50/10/1, dziennego pingu, wzrostu i kolumn
+│   ├── notification.test.js    # Testy progów 100/50/10/1, spadków poniżej 10, wzrostu i kolumn
 │   └── scraper.test.js         # Testy detekcji blokad, parserów (dango, esotiq, mangastore) i retry
 ├── .env.example                # Szablon zmiennych środowiskowych
 ├── .gitignore

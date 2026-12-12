@@ -1,17 +1,16 @@
 // =============================================================================
-// tests/notification.test.js — Testy logiki progów, pingu, wzrostu i kolumn
+// tests/notification.test.js — Testy logiki progów, spadków poniżej 10, wzrostu i kolumn
 // =============================================================================
 
 import assert from 'node:assert/strict';
 import { COLUMNS, formatDate } from '../src/sheets.js';
 import {
   ALERT_THRESHOLDS,
-  DAILY_PING_INTERVAL_MS,
   parsePolishDate,
   parseSizeField,
   parseStockNumber,
   getThresholdToAlert,
-  shouldSendDailyPing,
+  shouldAlertLowStockDrop,
   evaluateStockChange,
   evaluateStockItems,
 } from '../src/index.js';
@@ -99,7 +98,7 @@ test('spadek poniżej 100, 50, 10 i 1 (wyprzedane) powiadamia dokładnie raz na 
   assert.equal(r3.threshold, 50);
   assert.equal(r3.updatePayload.powiadomionoPrzy, 49);
 
-  // 49 -> 9: alert < 10 (bez równoczesnego pingu dziennego)
+  // 49 -> 9: alert < 10 (próg ma pierwszeństwo przed alertem o spadku poniżej 10)
   const t4 = new Date('2026-12-01T13:00:00Z');
   const r4 = evaluateStockChange(
     { ileZostalo: 49, powiadomionoPrzy: 49, dataPowiadomienia: formatDate(t3) },
@@ -134,43 +133,72 @@ test('start poniżej 100 (np. 52 egz.) nie wywołuje fałszywego alertu <100 prz
 });
 
 // =============================================================================
-// Codzienny ping (< 10)
+// Spadki poniżej 10 (alert przy każdym spadku, bez codziennego pingu)
 // =============================================================================
 
-console.log('\n--- Codzienny ping (< 10) ---');
+console.log('\n--- Spadki poniżej 10 ---');
 
-test('nie wysyła dziennego pingu gdy od powiadomienia minęło mniej niż 24h', () => {
-  const lastNotif = new Date('2026-12-01T10:00:00Z');
-  const after23h = new Date(lastNotif.getTime() + DAILY_PING_INTERVAL_MS - 60 * 60 * 1000);
-
-  const res = evaluateStockChange(
-    { ileZostalo: 8, powiadomionoPrzy: 8, dataPowiadomienia: formatDate(lastNotif) },
+test('wysyła alert przy każdym spadku, gdy ilość jest już poniżej 10', () => {
+  const t1 = new Date('2026-12-01T10:00:00Z');
+  const first = evaluateStockChange(
+    { ileZostalo: 8, powiadomionoPrzy: 8, dataPowiadomienia: formatDate(t1) },
     7,
-    after23h
+    new Date('2026-12-01T11:00:00Z')
   );
-  assert.equal(res.type, 'none');
+  assert.equal(first.type, 'low_stock_drop');
+  assert.equal(first.oldStock, 8);
+  assert.equal(first.updatePayload.ileZostalo, 7);
+  assert.equal(first.updatePayload.powiadomionoPrzy, 7);
+  assert.equal(first.updatePayload.dataPowiadomienia, formatDate(new Date('2026-12-01T11:00:00Z')));
+
+  // Kolejny spadek godzinę później (7 -> 5, o więcej niż 1) też powiadamia
+  const second = evaluateStockChange(
+    { ileZostalo: 7, powiadomionoPrzy: 7, dataPowiadomienia: first.updatePayload.dataPowiadomienia },
+    5,
+    new Date('2026-12-01T12:00:00Z')
+  );
+  assert.equal(second.type, 'low_stock_drop');
+  assert.equal(second.updatePayload.powiadomionoPrzy, 5);
 });
 
-test('wysyła codzienny ping gdy ilość < 10 i minęło dokładnie 24h', () => {
+test('nie wysyła żadnego alertu gdy ilość poniżej 10 się nie zmienia (nawet po wielu dniach)', () => {
   const lastNotif = new Date('2026-12-01T10:00:00Z');
-  const after24h = new Date(lastNotif.getTime() + DAILY_PING_INTERVAL_MS);
+  const after72h = new Date(lastNotif.getTime() + 72 * 60 * 60 * 1000);
 
   const res = evaluateStockChange(
     { ileZostalo: 8, powiadomionoPrzy: 8, dataPowiadomienia: formatDate(lastNotif) },
     8,
-    after24h
+    after72h
   );
-  assert.equal(res.type, 'daily_ping');
-  assert.equal(res.updatePayload.powiadomionoPrzy, 8);
-  assert.equal(res.updatePayload.dataPowiadomienia, formatDate(after24h));
+  assert.equal(res.type, 'none');
+  assert.deepEqual(res.updatePayload, { ileZostalo: 8 });
 });
 
-test('nie wysyła dziennego pingu gdy ilość >= 10 lub <= 0 nawet po > 24h', () => {
-  const lastNotif = new Date('2026-12-01T10:00:00Z');
-  const after48h = new Date(lastNotif.getTime() + 2 * DAILY_PING_INTERVAL_MS);
+test('przejście przez próg 10 i wyprzedanie nadal używają alertów progowych, a nie alertu o spadku', () => {
+  const crossing = evaluateStockChange(
+    { ileZostalo: 12, powiadomionoPrzy: 12, dataPowiadomienia: '' },
+    8,
+    new Date('2026-12-01T10:00:00Z')
+  );
+  assert.equal(crossing.type, 'threshold');
+  assert.equal(crossing.threshold, 10);
 
-  assert.equal(shouldSendDailyPing(10, formatDate(lastNotif), after48h), false);
-  assert.equal(shouldSendDailyPing(0, formatDate(lastNotif), after48h), false);
+  const soldOut = evaluateStockChange(
+    { ileZostalo: 3, powiadomionoPrzy: 3, dataPowiadomienia: '' },
+    0,
+    new Date('2026-12-01T10:00:00Z')
+  );
+  assert.equal(soldOut.type, 'threshold');
+  assert.equal(soldOut.threshold, 1);
+});
+
+test('spadek przy ilości >= 10 nie wywołuje alertu o spadku poniżej 10', () => {
+  assert.equal(shouldAlertLowStockDrop(14, 15), false);
+  assert.equal(shouldAlertLowStockDrop(10, 11), false);
+  assert.equal(shouldAlertLowStockDrop(9, 10), true);
+  assert.equal(shouldAlertLowStockDrop(5, 5), false);
+  assert.equal(shouldAlertLowStockDrop(6, 5), false);
+  assert.equal(shouldAlertLowStockDrop(0, 3), false);
 });
 
 test('parsePolishDate obsługuje standardowy format z formatDate', () => {
@@ -318,7 +346,7 @@ test('dla kilku rozmiarów formatuje kolumny D, E, F jako "ROZMIAR - WARTOŚĆ; 
     dataPowiadomienia: `L - ${formatDate(t1)}; XL - ${formatDate(t1)}`,
   });
 
-  // 3. Po godzinie spada tylko L (8 -> 5): nie ma nowego progu ani 24h pingu, zachowuje E i F
+  // 3. Po godzinie spada tylko L (8 -> 5): alert o spadku poniżej 10 tylko dla L, E i F dla XL bez zmian
   const step3 = evaluateStockItems(
     { rozmiar: 'L, XL', ...step2.updatePayload },
     [
@@ -327,11 +355,14 @@ test('dla kilku rozmiarów formatuje kolumny D, E, F jako "ROZMIAR - WARTOŚĆ; 
     ],
     t2
   );
-  assert.equal(step3.alerts.length, 0);
+  assert.deepEqual(
+    step3.alerts.map((a) => ({ type: a.type, size: a.size, oldStock: a.oldStock, newStock: a.newStock })),
+    [{ type: 'low_stock_drop', size: 'L', oldStock: 8, newStock: 5 }]
+  );
   assert.deepEqual(step3.updatePayload, {
     ileZostalo: 'L - 5; XL - 5',
-    powiadomionoPrzy: 'L - 8; XL - 5',
-    dataPowiadomienia: `L - ${formatDate(t1)}; XL - ${formatDate(t1)}`,
+    powiadomionoPrzy: 'L - 5; XL - 5',
+    dataPowiadomienia: `L - ${formatDate(t2)}; XL - ${formatDate(t1)}`,
   });
 });
 

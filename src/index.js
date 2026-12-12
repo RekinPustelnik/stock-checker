@@ -8,7 +8,7 @@ import { scrapeStock } from './scraper.js';
 import { getProducts, updateStock, incrementErrorCount, formatDate } from './sheets.js';
 import {
   sendThresholdAlert,
-  sendDailyPing,
+  sendLowStockDrop,
   sendStockIncrease,
   sendErrorAlert,
   sendSummary,
@@ -18,9 +18,6 @@ const ERROR_ALERT_THRESHOLD = 5;
 
 // Progi jednorazowych powiadomień (rosnąco — przy dużym spadku łapiemy najniższy przekroczony próg)
 export const ALERT_THRESHOLDS = [1, 10, 50, 100];
-
-// Minimalny czas między codziennymi pingami (ms)
-export const DAILY_PING_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 // =============================================================================
 // Parsowanie i formatowanie pól (skalar lub "L - 5; XL - 3")
@@ -159,23 +156,15 @@ export function getThresholdToAlert(newStock, oldStock, powiadomionoPrzy) {
 }
 
 /**
- * Sprawdza, czy należy wysłać codzienny ping (ilość < 10, minęło >= 24h od ostatniego powiadomienia).
+ * Sprawdza, czy należy wysłać alert o spadku stanu poniżej 10 (każdy spadek przy ilości 1–9).
+ * Wyprzedanie (0) obsługuje próg `1`, więc tutaj nie jest uwzględniane.
  *
  * @param {number} newStock
- * @param {string} dataPowiadomienia - Timestamp ostatniego powiadomienia w strefie Europe/Warsaw
- * @param {Date} [now=new Date()]
+ * @param {number} oldStock
  * @returns {boolean}
  */
-export function shouldSendDailyPing(newStock, dataPowiadomienia, now = new Date()) {
-  if (newStock <= 0) return false;
-  if (newStock >= 10) return false;
-  if (!dataPowiadomienia) return true;
-
-  const lastNotifMs = parsePolishDate(dataPowiadomienia);
-  const nowMs = parsePolishDate(formatDate(now));
-  if (lastNotifMs === null || nowMs === null) return true;
-
-  return nowMs - lastNotifMs >= DAILY_PING_INTERVAL_MS;
+export function shouldAlertLowStockDrop(newStock, oldStock) {
+  return newStock > 0 && newStock < 10 && newStock < oldStock;
 }
 
 /**
@@ -184,12 +173,11 @@ export function shouldSendDailyPing(newStock, dataPowiadomienia, now = new Date(
  * @param {{ ileZostalo: number|string|null, powiadomionoPrzy: number|string|null, dataPowiadomienia: string }} state
  * @param {number} newStock
  * @param {Date} [now=new Date()]
- * @returns {{ type: 'baseline'|'increase'|'threshold'|'daily_ping'|'none', threshold: number|null, oldStock: number|null, updatePayload: object }}
+ * @returns {{ type: 'baseline'|'increase'|'threshold'|'low_stock_drop'|'none', threshold: number|null, oldStock: number|null, updatePayload: object }}
  */
 export function evaluateStockChange(state, newStock, now = new Date()) {
   const oldStock = parseStockNumber(state.ileZostalo);
   const oldNotified = parseStockNumber(state.powiadomionoPrzy);
-  const oldDate = (state.dataPowiadomienia || '').trim();
   const nowFormatted = formatDate(now);
   const updatePayload = { ileZostalo: newStock };
 
@@ -215,10 +203,10 @@ export function evaluateStockChange(state, newStock, now = new Date()) {
     }
   }
 
-  if (shouldSendDailyPing(newStock, oldDate, now)) {
+  if (shouldAlertLowStockDrop(newStock, oldStock)) {
     updatePayload.powiadomionoPrzy = newStock;
     updatePayload.dataPowiadomienia = nowFormatted;
-    return { type: 'daily_ping', threshold: null, oldStock, updatePayload };
+    return { type: 'low_stock_drop', threshold: null, oldStock, updatePayload };
   }
 
   return { type: 'none', threshold: null, oldStock, updatePayload };
@@ -315,7 +303,7 @@ export function evaluateStockItems(product, items, now = new Date()) {
       ...decision,
     });
 
-    if (decision.type === 'increase' || decision.type === 'threshold' || decision.type === 'daily_ping') {
+    if (decision.type === 'increase' || decision.type === 'threshold' || decision.type === 'low_stock_drop') {
       alerts.push({
         type: decision.type,
         size: item.size || product.rozmiar || '',
@@ -355,7 +343,7 @@ export function evaluateStockItems(product, items, now = new Date()) {
       ...decision,
     });
 
-    if (decision.type === 'increase' || decision.type === 'threshold' || decision.type === 'daily_ping') {
+    if (decision.type === 'increase' || decision.type === 'threshold' || decision.type === 'low_stock_drop') {
       alerts.push({
         type: decision.type,
         size: label,
@@ -473,8 +461,8 @@ async function main() {
         console.log(`  📈 ${prefix}Stan wzrósł! (${d.oldStock} → ${d.newStock})`);
       } else if (d.type === 'threshold') {
         console.log(`  🚨 ${prefix}Ilość (${d.newStock}) poniżej progu ${d.threshold}!`);
-      } else if (d.type === 'daily_ping') {
-        console.log(`  🔔 ${prefix}Codzienny ping — ${d.newStock} egz. < 10, minęło >= 24h`);
+      } else if (d.type === 'low_stock_drop') {
+        console.log(`  📉 ${prefix}Spadek poniżej 10 (${d.oldStock} → ${d.newStock})`);
       } else if (d.newStock < d.oldStock) {
         console.log(`  — ${prefix}Spadek (${d.oldStock} → ${d.newStock}), brak nowego progu do ogłoszenia.`);
       } else {
@@ -493,8 +481,8 @@ async function main() {
           sent = await sendStockIncrease(productForDiscord, alert.oldStock, alert.newStock, result.ogImage);
         } else if (alert.type === 'threshold') {
           sent = await sendThresholdAlert(productForDiscord, alert.newStock, alert.threshold, result.ogImage);
-        } else if (alert.type === 'daily_ping') {
-          sent = await sendDailyPing(productForDiscord, alert.newStock, result.ogImage);
+        } else if (alert.type === 'low_stock_drop') {
+          sent = await sendLowStockDrop(productForDiscord, alert.oldStock, alert.newStock, result.ogImage);
         }
 
         if (sent) {

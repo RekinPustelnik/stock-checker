@@ -129,31 +129,34 @@ export async function sendThresholdAlert(product, newStock, threshold, ogImage) 
 }
 
 // =============================================================================
-// 2. Codzienny ping (ilość < 10, raz na dobę)
+// 2. Alert o spadku stanu poniżej 10 (przy każdym spadku)
 // =============================================================================
 
 /**
  * @param {object} product
- * @param {number} currentStock
+ * @param {number} oldStock
+ * @param {number} newStock
  * @param {string|null} ogImage
  * @returns {Promise<boolean>}
  */
-export async function sendDailyPing(product, currentStock, ogImage) {
+export async function sendLowStockDrop(product, oldStock, newStock, ogImage) {
+  const diff = oldStock - newStock;
+
   const embed = {
-    title: '🔔 Przypomnienie: krytycznie mało!',
+    title: '📉 Stan spadł — krytycznie mało!',
     description: `**[${product.nazwa}](${product.url})**`,
     color: 0xff0000,
     fields: withOptionalSizeField(
       [
         {
-          name: '📦 Aktualna ilość',
-          value: `**${currentStock} egz.**`,
+          name: '📦 Poprzednia ilość',
+          value: `${oldStock} egz.`,
           inline: true,
         },
         {
-          name: 'ℹ️ Info',
-          value: 'Poniżej 10 egz. — codzienne przypomnienie',
-          inline: false,
+          name: '📦 Aktualna ilość',
+          value: `**${newStock} egz.** (-${diff})`,
+          inline: true,
         },
       ],
       product
