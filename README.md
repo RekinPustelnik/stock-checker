@@ -109,7 +109,7 @@ stock-checker/
 │   ├── test-esotiq.js          # Ręczny test scrapera dla esotiq.com
 │   └── test-mangastore.js      # Ręczny test scrapera dla mangastore.pl
 ├── src/
-│   ├── discord.js              # Alerty Discord (progi, spadki <10, wzrost, błędy, podsumowanie)
+│   ├── discord.js              # Alerty Discord (progi, spadki <10, wzrost, błędy)
 │   ├── index.js                # Główna logika sprawdzania i reguł powiadomień
 │   ├── matcher.js              # Dopasowywanie rozmiarów (dokładne i listy po przecinku)
 │   ├── scraper.js              # Pobieranie HTML (impit + detekcja blokad) i parsery per domena

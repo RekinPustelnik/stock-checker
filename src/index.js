@@ -11,7 +11,6 @@ import {
   sendLowStockDrop,
   sendStockIncrease,
   sendErrorAlert,
-  sendSummary,
 } from './discord.js';
 
 const ERROR_ALERT_THRESHOLD = 5;
@@ -524,10 +523,6 @@ async function main() {
   console.log(`Alerty:      ${stats.alerts}`);
   if (stats.blocked > 0) console.log(`Zablokowane: ${stats.blocked}`);
   if (stats.errors > 0) console.log(`Błędy:       ${stats.errors}`);
-
-  if (!isDryRun) {
-    await sendSummary(stats);
-  }
 
   console.log('\n=== Stock Checker — Koniec ===');
 }
