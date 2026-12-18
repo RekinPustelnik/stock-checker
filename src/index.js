@@ -4,7 +4,7 @@
 
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { scrapeStock } from './scraper.js';
+import { scrapeStock, closeBrowsers } from './scraper.js';
 import { getProducts, updateStock, incrementErrorCount, formatDate } from './sheets.js';
 import {
   sendThresholdAlert,
@@ -368,6 +368,8 @@ export function evaluateStockItems(product, items, now = new Date()) {
 
 async function main() {
   const isDryRun = process.argv.includes('--dry-run');
+  if (process.argv.includes('--local')) process.env.SCRAPE_MODE = 'local';
+  if (process.argv.includes('--cloud')) process.env.SCRAPE_MODE = 'cloud';
 
   console.log('=== Stock Checker — Start ===');
   console.log(`Data: ${new Date().toLocaleString('pl-PL', { timeZone: 'Europe/Warsaw' })}`);
@@ -533,8 +535,10 @@ const isEntrypoint =
   import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
 
 if (isEntrypoint) {
-  main().catch((err) => {
-    console.error('Krytyczny błąd:', err);
-    process.exit(1);
-  });
+  main()
+    .catch((err) => {
+      console.error('Krytyczny błąd:', err);
+      process.exitCode = 1;
+    })
+    .finally(() => closeBrowsers());
 }

@@ -483,6 +483,60 @@ await test('nie ponawia dla nieznanej domeny', async () => {
 });
 
 // =============================================================================
+// Przeglądarka headless (tryb lokalny)
+// =============================================================================
+
+await test('scrapeStock: Impit zablokowany -> przeglądarka headless zwraca stan (blocked: false)', async () => {
+  const html = makeEsotiqHtml([{ id: '1-S/M', size_label: 'S/M', availability: 7 }]);
+  let browserCalls = 0;
+  const result = await scrapeStock(esotiqUrl, {
+    size: 'S/M',
+    maxAttempts: 2,
+    retryDelayMs: 0,
+    browserBlockedHosts: new Set(),
+    fetchImpl: async () => ({ ok: false, status: 403, statusText: 'Forbidden', text: async () => '' }),
+    browserFetchImpl: async () => {
+      browserCalls++;
+      return { ok: true, status: 200, statusText: 'OK', text: async () => html };
+    },
+  });
+  assert.equal(browserCalls, 1);
+  assert.equal(result.blocked, false);
+  assert.equal(result.stock, 7);
+});
+
+await test('scrapeStock: przeglądarka też zablokowana -> blocked: true, host pomijany przy kolejnym produkcie', async () => {
+  const blockedHosts = new Set();
+  let browserCalls = 0;
+  const opts = {
+    size: 'S/M',
+    maxAttempts: 1,
+    retryDelayMs: 0,
+    browserBlockedHosts: blockedHosts,
+    fetchImpl: async () => ({ ok: false, status: 403, statusText: 'Forbidden', text: async () => '' }),
+    browserFetchImpl: async () => {
+      browserCalls++;
+      return { ok: false, status: 403, statusText: 'Forbidden', text: async () => '' };
+    },
+  };
+  const first = await scrapeStock(esotiqUrl, opts);
+  const second = await scrapeStock('https://esotiq.com/pl/pl/inny-produkt-1', opts);
+  assert.equal(first.blocked, true);
+  assert.equal(second.blocked, true);
+  assert.equal(browserCalls, 1, 'Przeglądarka próbowana tylko raz na host');
+});
+
+await test('scrapeMode: lokalny poza CI, cloud w CI (GitHub nie uruchamia przeglądarki), wymuszenie SCRAPE_MODE', async () => {
+  const { scrapeMode, browserFallbackEnabled } = await import('../src/browser-fetch.js');
+  assert.equal(scrapeMode({}), 'local');
+  assert.equal(scrapeMode({ CI: 'true' }), 'cloud');
+  assert.equal(scrapeMode({ CI: 'true', SCRAPE_MODE: 'local' }), 'local');
+  assert.equal(browserFallbackEnabled({ CI: 'true' }), false);
+  assert.equal(browserFallbackEnabled({}), true);
+  assert.equal(browserFallbackEnabled({ BROWSER_FALLBACK: '0' }), false);
+});
+
+// =============================================================================
 // Podsumowanie
 // =============================================================================
 

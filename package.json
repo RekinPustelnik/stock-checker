@@ -15,7 +15,8 @@
   "dependencies": {
     "cheerio": "^1.0.0",
     "googleapis": "^140.0.0",
-    "impit": "^0.14.9"
+    "impit": "^0.14.9",
+    "playwright-core": "^1.66.1"
   },
   "engines": {
     "node": ">=20.0.0"
