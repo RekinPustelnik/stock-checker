@@ -562,7 +562,7 @@ async function fetchMangastoreStock(client, url, html) {
 }
 
 const GILDIA_DEFAULT_MAX_ALLOWED = 25;
-const GILDIA_OUT_OF_STOCK_RE = /niewystarczaj|niedostęp|brak|out of stock|not available/i;
+const GILDIA_OUT_OF_STOCK_RE = /niewystarczaj|niedostęp|nie\s+jest\s+dostępn|wyprzedan|brak|out of stock|not available/i;
 
 /**
  * Wyciąga metadane produktu z HTML gildia.pl (Magento 2: ID produktu, action formularza,

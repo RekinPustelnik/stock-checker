@@ -504,6 +504,36 @@ await test('scrapeStock dla gildia.pl zwraca 0 bez zapytań koszykowych gdy is_s
   assert.equal(mock.calls.length, 1);
 });
 
+await test('scrapeStock dla gildia.pl zwraca 0 dla komunikatu "Produktu, który próbujesz dodać, nie jest dostępny."', async () => {
+  const html = makeGildiaHtml();
+  const fetchImpl = async (targetUrl) => {
+    if (targetUrl === gildiaUrl) {
+      return { ok: true, status: 200, statusText: 'OK', text: async () => html };
+    }
+    if (targetUrl.includes('/customer/section/load/?sections=cart')) {
+      return { ok: true, status: 200, statusText: 'OK', json: async () => ({ cart: { summary_count: 0, items: [] } }) };
+    }
+    if (targetUrl === gildiaAction) {
+      return { ok: true, status: 200, statusText: 'OK', text: async () => '{}' };
+    }
+    if (targetUrl.includes('/customer/section/load/?sections=messages,cart')) {
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({
+          messages: { messages: [{ type: 'error', text: 'Produktu, który próbujesz dodać, nie jest dostępny.' }] },
+          cart: { summary_count: 0, items: [] },
+        }),
+      };
+    }
+    throw new Error(`Nieoczekiwany URL: ${targetUrl}`);
+  };
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, fetchImpl });
+  assert.equal(result.stock, 0);
+  assert.equal(result.error, null);
+});
+
 await test('parseStockFromHtml rzuca błąd wymagający scrapeStock dla dostępnego produktu gildia.pl', () => {
   assert.throws(
     () => parseStockFromHtml(makeGildiaHtml(), gildiaUrl),
