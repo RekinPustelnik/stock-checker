@@ -8,6 +8,7 @@ import {
   parseStockFromHtml,
   parseMangastoreMeta,
   parseMangastoreCartResponse,
+  parseGildiaMeta,
   scrapeStock,
 } from '../src/scraper.js';
 
@@ -386,6 +387,128 @@ await test('scrapeStock dla mangastore.pl zwraca 0 bez zapytań koszykowych gdy 
   });
   assert.equal(calls, 1);
   assert.equal(result.stock, 0);
+});
+
+// =============================================================================
+// gildia.pl
+// =============================================================================
+
+console.log('\n--- gildia.pl ---');
+
+const gildiaUrl = 'https://gildia.pl/witchblade-tom-1-i-2.html';
+const gildiaAction = 'https://gildia.pl/checkout/cart/add/uenc/abc/product/750070/';
+
+function makeGildiaHtml({ productId = '750070', action = gildiaAction, maxAllowed = 25, isSalable = '1', includeForm = true } = {}) {
+  const form = includeForm
+    ? `<form id="product_addtocart_form" action="${action}" method="post">
+         <input type="hidden" name="product" value="${productId}" />
+         <input type="hidden" name="form_key" value="cachedKey1234567" />
+         <input type="number" name="qty" id="qty" value="1" data-validate='${JSON.stringify({ 'required-number': true, 'validate-item-quantity': { maxAllowed } })}' />
+       </form>`
+    : '';
+  return `
+    <html>
+      <head><meta property="og:image" content="https://gildia.pl/img/witchblade.jpg" /></head>
+      <body>
+        <script>var p = {"id":${productId},"type":"simple","is_salable":"${isSalable}"};</script>
+        ${form}
+      </body>
+    </html>
+  `;
+}
+
+function makeGildiaFetchMock(actualStock, html = makeGildiaHtml()) {
+  let cartQty = 0;
+  let removedItemId = null;
+  let lastError = null;
+  const calls = [];
+
+  const fetchImpl = async (targetUrl, init) => {
+    calls.push({ targetUrl, method: init?.method || 'GET', body: init?.body || '' });
+
+    if (targetUrl === gildiaUrl) {
+      return { ok: true, status: 200, statusText: 'OK', text: async () => html };
+    }
+    if (targetUrl.includes('/customer/section/load/?sections=cart')) {
+      return { ok: true, status: 200, statusText: 'OK', json: async () => ({ cart: { summary_count: cartQty, items: [] } }) };
+    }
+    if (targetUrl === gildiaAction) {
+      const params = new URLSearchParams(init.body);
+      const delta = Number(params.get('qty'));
+      if (cartQty + delta <= actualStock) {
+        cartQty += delta;
+        lastError = null;
+      } else {
+        lastError = 'Niewystarczająca liczba produktów w sprzedaży';
+      }
+      return { ok: true, status: 200, statusText: 'OK', text: async () => '{}' };
+    }
+    if (targetUrl.includes('/customer/section/load/?sections=messages,cart')) {
+      const messages = lastError ? [{ type: 'error', text: lastError }] : [];
+      const items = cartQty > 0 ? [{ item_id: 999, product_id: '750070', qty: cartQty }] : [];
+      return {
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        json: async () => ({ messages: { messages }, cart: { summary_count: cartQty, items } }),
+      };
+    }
+    if (targetUrl.endsWith('/checkout/sidebar/removeItem/')) {
+      const params = new URLSearchParams(init.body);
+      removedItemId = params.get('item_id');
+      cartQty = 0;
+      return { ok: true, status: 200, statusText: 'OK', text: async () => '{"success":true}' };
+    }
+    throw new Error(`Nieoczekiwany URL: ${targetUrl}`);
+  };
+
+  return { fetchImpl, calls, getRemovedItemId: () => removedItemId, getCartQty: () => cartQty };
+}
+
+await test('parseGildiaMeta wyciąga productId, action, maxAllowed, is_salable i og:image', () => {
+  const meta = parseGildiaMeta(makeGildiaHtml());
+  assert.deepEqual(meta, {
+    productId: '750070',
+    action: gildiaAction,
+    maxAllowed: 25,
+    salable: true,
+    ogImage: 'https://gildia.pl/img/witchblade.jpg',
+  });
+});
+
+await test('scrapeStock dla gildia.pl znajduje dokładny stan wyszukiwaniem binarnym i czyści koszyk', async () => {
+  const mock = makeGildiaFetchMock(6);
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, fetchImpl: mock.fetchImpl });
+  assert.deepEqual(result, {
+    stock: 6,
+    items: [{ size: null, stock: 6 }],
+    ogImage: 'https://gildia.pl/img/witchblade.jpg',
+    blocked: false,
+    error: null,
+  });
+  assert.equal(mock.getRemovedItemId(), '999');
+  assert.equal(mock.getCartQty(), 0);
+});
+
+await test('scrapeStock dla gildia.pl obsługuje stan 25+ (cap na maxAllowed)', async () => {
+  const mock = makeGildiaFetchMock(40);
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, fetchImpl: mock.fetchImpl });
+  assert.equal(result.stock, 25);
+  assert.equal(mock.getRemovedItemId(), '999');
+});
+
+await test('scrapeStock dla gildia.pl zwraca 0 bez zapytań koszykowych gdy is_salable=0 lub brak formularza', async () => {
+  const mock = makeGildiaFetchMock(0, makeGildiaHtml({ isSalable: '0', includeForm: false }));
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, fetchImpl: mock.fetchImpl });
+  assert.equal(result.stock, 0);
+  assert.equal(mock.calls.length, 1);
+});
+
+await test('parseStockFromHtml rzuca błąd wymagający scrapeStock dla dostępnego produktu gildia.pl', () => {
+  assert.throws(
+    () => parseStockFromHtml(makeGildiaHtml(), gildiaUrl),
+    /gildia\.pl wymaga sprawdzenia limitu koszyka/
+  );
 });
 
 // =============================================================================
