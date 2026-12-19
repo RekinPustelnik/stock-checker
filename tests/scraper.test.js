@@ -398,19 +398,31 @@ console.log('\n--- gildia.pl ---');
 const gildiaUrl = 'https://gildia.pl/witchblade-tom-1-i-2.html';
 const gildiaAction = 'https://gildia.pl/checkout/cart/add/uenc/abc/product/750070/';
 
-function makeGildiaHtml({ productId = '750070', action = gildiaAction, maxAllowed = 25, isSalable = '1', includeForm = true } = {}) {
+function makeGildiaHtml({
+  productId = '750070',
+  action = gildiaAction,
+  maxAllowed = 25,
+  isSalable = '1',
+  includeForm = true,
+  includeAddButton = true,
+  availabilityText = 'Dostępność: 1 dzień roboczy',
+} = {}) {
+  const addBtn = includeAddButton ? `<button type="submit" id="product-addtocart-button" class="action primary tocart">Do koszyka</button>` : '';
   const form = includeForm
     ? `<form id="product_addtocart_form" action="${action}" method="post">
          <input type="hidden" name="product" value="${productId}" />
          <input type="hidden" name="form_key" value="cachedKey1234567" />
          <input type="number" name="qty" id="qty" value="1" data-validate='${JSON.stringify({ 'required-number': true, 'validate-item-quantity': { maxAllowed } })}' />
+         ${addBtn}
        </form>`
     : '';
+  const salableScript = isSalable === null ? '' : `<script>var p = {"id":${productId},"type":"simple","is_salable":"${isSalable}"};</script>`;
   return `
     <html>
       <head><meta property="og:image" content="https://gildia.pl/img/witchblade.jpg" /></head>
       <body>
-        <script>var p = {"id":${productId},"type":"simple","is_salable":"${isSalable}"};</script>
+        <div class="product-info-stock-sku">${availabilityText}</div>
+        ${salableScript}
         ${form}
       </body>
     </html>
@@ -465,20 +477,22 @@ function makeGildiaFetchMock(actualStock, html = makeGildiaHtml()) {
   return { fetchImpl, calls, getRemovedItemId: () => removedItemId, getCartQty: () => cartQty };
 }
 
-await test('parseGildiaMeta wyciąga productId, action, maxAllowed, is_salable i og:image', () => {
+await test('parseGildiaMeta wyciąga productId, action, hasAddButton, maxAllowed, is_salable, unavailableInHtml i og:image', () => {
   const meta = parseGildiaMeta(makeGildiaHtml());
   assert.deepEqual(meta, {
     productId: '750070',
     action: gildiaAction,
+    hasAddButton: true,
     maxAllowed: 25,
     salable: true,
+    unavailableInHtml: false,
     ogImage: 'https://gildia.pl/img/witchblade.jpg',
   });
 });
 
 await test('scrapeStock dla gildia.pl znajduje dokładny stan wyszukiwaniem binarnym i czyści koszyk', async () => {
   const mock = makeGildiaFetchMock(6);
-  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, fetchImpl: mock.fetchImpl });
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, gildiaStepDelayMs: 0, fetchImpl: mock.fetchImpl });
   assert.deepEqual(result, {
     stock: 6,
     items: [{ size: null, stock: 6 }],
@@ -492,20 +506,29 @@ await test('scrapeStock dla gildia.pl znajduje dokładny stan wyszukiwaniem bina
 
 await test('scrapeStock dla gildia.pl obsługuje stan 25+ (cap na maxAllowed)', async () => {
   const mock = makeGildiaFetchMock(40);
-  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, fetchImpl: mock.fetchImpl });
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, gildiaStepDelayMs: 0, fetchImpl: mock.fetchImpl });
   assert.equal(result.stock, 25);
   assert.equal(mock.getRemovedItemId(), '999');
 });
 
 await test('scrapeStock dla gildia.pl zwraca 0 bez zapytań koszykowych gdy is_salable=0 lub brak formularza', async () => {
   const mock = makeGildiaFetchMock(0, makeGildiaHtml({ isSalable: '0', includeForm: false }));
-  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, fetchImpl: mock.fetchImpl });
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, gildiaStepDelayMs: 0, fetchImpl: mock.fetchImpl });
   assert.equal(result.stock, 0);
   assert.equal(mock.calls.length, 1);
 });
 
-await test('scrapeStock dla gildia.pl zwraca 0 dla komunikatu "Produktu, który próbujesz dodać, nie jest dostępny."', async () => {
+await test('scrapeStock dla gildia.pl zwraca 0 bez zapytań koszykowych gdy brak przycisku koszyka lub "Niedostępne" w HTML', async () => {
+  const html = makeGildiaHtml({ isSalable: null, includeAddButton: false, availabilityText: 'Dostępność: Niedostępne' });
+  const mock = makeGildiaFetchMock(0, html);
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, gildiaStepDelayMs: 0, fetchImpl: mock.fetchImpl });
+  assert.equal(result.stock, 0);
+  assert.equal(mock.calls.length, 1);
+});
+
+await test('scrapeStock dla gildia.pl przerywa od razu i zwraca 0 dla "Produktu, który próbujesz dodać, nie jest dostępny."', async () => {
   const html = makeGildiaHtml();
+  let cartPosts = 0;
   const fetchImpl = async (targetUrl) => {
     if (targetUrl === gildiaUrl) {
       return { ok: true, status: 200, statusText: 'OK', text: async () => html };
@@ -514,6 +537,7 @@ await test('scrapeStock dla gildia.pl zwraca 0 dla komunikatu "Produktu, który 
       return { ok: true, status: 200, statusText: 'OK', json: async () => ({ cart: { summary_count: 0, items: [] } }) };
     }
     if (targetUrl === gildiaAction) {
+      cartPosts++;
       return { ok: true, status: 200, statusText: 'OK', text: async () => '{}' };
     }
     if (targetUrl.includes('/customer/section/load/?sections=messages,cart')) {
@@ -529,9 +553,10 @@ await test('scrapeStock dla gildia.pl zwraca 0 dla komunikatu "Produktu, który 
     }
     throw new Error(`Nieoczekiwany URL: ${targetUrl}`);
   };
-  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, fetchImpl });
+  const result = await scrapeStock(gildiaUrl, { retryDelayMs: 0, gildiaStepDelayMs: 0, fetchImpl });
   assert.equal(result.stock, 0);
   assert.equal(result.error, null);
+  assert.equal(cartPosts, 1);
 });
 
 await test('parseStockFromHtml rzuca błąd wymagający scrapeStock dla dostępnego produktu gildia.pl', () => {

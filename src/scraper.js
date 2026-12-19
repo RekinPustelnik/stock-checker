@@ -563,13 +563,17 @@ async function fetchMangastoreStock(client, url, html) {
 
 const GILDIA_DEFAULT_MAX_ALLOWED = 25;
 const GILDIA_OUT_OF_STOCK_RE = /niewystarczaj|niedostęp|nie\s+jest\s+dostępn|wyprzedan|brak|out of stock|not available/i;
+const GILDIA_UNAVAILABLE_PRODUCT_RE = /nie\s+jest\s+dostępn|wyprzedan|brak\s+towaru|out of stock/i;
+const GILDIA_HTML_UNAVAILABLE_RE = /niedostępn|wyprzedan|brak\s+towaru/i;
+const GILDIA_STEP_DELAY_MS = 700;
+const gildiaSessionCache = new WeakMap();
 
 /**
  * Wyciąga metadane produktu z HTML gildia.pl (Magento 2: ID produktu, action formularza,
- * maxAllowed z data-validate, is_salable oraz og:image).
+ * przycisk dodania do koszyka, maxAllowed z data-validate, is_salable, tekst dostępności oraz og:image).
  *
  * @param {string} html
- * @returns {{ productId: string|null, action: string|null, maxAllowed: number, salable: boolean|null, ogImage: string|null }}
+ * @returns {{ productId: string|null, action: string|null, hasAddButton: boolean, maxAllowed: number, salable: boolean|null, unavailableInHtml: boolean, ogImage: string|null }}
  */
 export function parseGildiaMeta(html) {
   const $ = cheerio.load(html);
@@ -578,6 +582,9 @@ export function parseGildiaMeta(html) {
   const form = $('#product_addtocart_form');
   const action = form.attr('action')?.trim() || null;
   const productId = form.find('input[name="product"]').attr('value')?.trim() || null;
+  const hasAddButton = form.find('#product-addtocart-button, button.tocart').length > 0;
+  const stockBoxText = $('.product-info-stock-sku').text().replace(/\s+/g, ' ').trim();
+  const unavailableInHtml = GILDIA_HTML_UNAVAILABLE_RE.test(stockBoxText);
 
   let maxAllowed = GILDIA_DEFAULT_MAX_ALLOWED;
   const rawValidate = $('#qty').attr('data-validate');
@@ -601,7 +608,7 @@ export function parseGildiaMeta(html) {
     else if (val === '0' || val === 'false') salable = false;
   }
 
-  return { productId, action, maxAllowed, salable, ogImage };
+  return { productId, action, hasAddButton, maxAllowed, salable, unavailableInHtml, ogImage };
 }
 
 /**
@@ -609,20 +616,16 @@ export function parseGildiaMeta(html) {
  * wyszukiwania binarnego przez koszyk gościa w przedziale 0..maxAllowed (domyślnie 25).
  * Po zakończeniu testu usuwa tymczasową pozycję z koszyka gościa.
  */
-async function fetchGildiaStock(client, url, html) {
-  const { productId, action, maxAllowed, salable, ogImage } = parseGildiaMeta(html);
+async function fetchGildiaStock(client, url, html, options = {}) {
+  const { productId, action, hasAddButton, maxAllowed, salable, unavailableInHtml, ogImage } = parseGildiaMeta(html);
 
-  if (salable === false || !productId || !action) {
-    console.log('  ✓ Znaleziono ilość (gildia.pl, niedostępny / brak formularza): 0');
+  if (salable === false || unavailableInHtml || !hasAddButton || !productId || !action) {
+    console.log('  ✓ Znaleziono ilość (gildia.pl, niedostępny / brak przycisku koszyka): 0');
     return { stock: 0, items: [{ size: null, stock: 0 }], ogImage, blocked: false, error: null };
   }
 
   const origin = new URL(url).origin;
-  const formKey = randomBytes(8).toString('hex');
-  if (client.cookieJar) {
-    await client.cookieJar.setCookie(`form_key=${formKey}; Path=/; Domain=gildia.pl`, url);
-  }
-
+  const stepDelayMs = options.gildiaStepDelayMs ?? GILDIA_STEP_DELAY_MS;
   const ajaxHeaders = {
     ...buildNavigationHeaders(),
     'X-Requested-With': 'XMLHttpRequest',
@@ -630,16 +633,25 @@ async function fetchGildiaStock(client, url, html) {
     'Accept': 'application/json, text/javascript, */*; q=0.01',
   };
 
-  // Inicjalizacja sesji gościa (PHPSESSID) przed POST do koszyka
-  const initRes = await client.fetch(`${origin}/customer/section/load/?sections=cart&force_new_section_timestamp=true`, {
-    headers: ajaxHeaders,
-  });
-  const initBlock = detectBotBlock(initRes.status);
-  if (initBlock) {
-    throw Object.assign(new Error(`${initBlock} (section/load)`), { isBlocked: true });
-  }
-  if (!initRes.ok) {
-    throw new Error(`HTTP ${initRes.status} podczas inicjalizacji sesji gildia.pl`);
+  let formKey = gildiaSessionCache.get(client);
+  if (!formKey) {
+    formKey = randomBytes(8).toString('hex');
+    if (client.cookieJar) {
+      await client.cookieJar.setCookie(`form_key=${formKey}; Path=/; Domain=gildia.pl`, url);
+    }
+
+    // Inicjalizacja sesji gościa (PHPSESSID) raz na klienta — oszczędza zapytania section/load
+    const initRes = await client.fetch(`${origin}/customer/section/load/?sections=cart&force_new_section_timestamp=true`, {
+      headers: ajaxHeaders,
+    });
+    const initBlock = detectBotBlock(initRes.status);
+    if (initBlock) {
+      throw Object.assign(new Error(`${initBlock} (section/load)`), { isBlocked: true });
+    }
+    if (!initRes.ok) {
+      throw new Error(`HTTP ${initRes.status} podczas inicjalizacji sesji gildia.pl`);
+    }
+    gildiaSessionCache.set(client, formKey);
   }
 
   let inCart = 0;
@@ -703,6 +715,9 @@ async function fetchGildiaStock(client, url, html) {
   try {
     let steps = 0;
     while (lo + 1 < hi && steps < 10) {
+      if (steps > 0 && stepDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, stepDelayMs));
+      }
       steps++;
       const mid = Math.floor((lo + hi) / 2);
       const r = await tryAdd(mid - inCart);
@@ -710,6 +725,9 @@ async function fetchGildiaStock(client, url, html) {
         lo = mid;
         inCart = typeof r.inCart === 'number' ? r.inCart : mid;
         itemId = r.itemId ?? itemId;
+      } else if (GILDIA_UNAVAILABLE_PRODUCT_RE.test(r.errorText)) {
+        lo = 0;
+        break;
       } else if (GILDIA_OUT_OF_STOCK_RE.test(r.errorText)) {
         hi = mid;
       } else {
@@ -768,8 +786,8 @@ export function parseStockFromHtml(html, url, options = {}) {
   }
 
   if (domain === 'gildia.pl') {
-    const { productId, action, salable, ogImage } = parseGildiaMeta(html);
-    if (salable === false || !productId || !action) {
+    const { productId, action, hasAddButton, salable, unavailableInHtml, ogImage } = parseGildiaMeta(html);
+    if (salable === false || unavailableInHtml || !hasAddButton || !productId || !action) {
       return { stock: 0, items: [{ size: null, stock: 0 }], ogImage, blocked: false, error: null };
     }
     throw Object.assign(
@@ -896,7 +914,7 @@ export async function scrapeStock(url, options = {}) {
         return await fetchMangastoreStock(client, url, html);
       }
       if (domain === 'gildia.pl') {
-        return await fetchGildiaStock(client, url, html);
+        return await fetchGildiaStock(client, url, html, options);
       }
       return parseStockFromHtml(html, url, { size: options.size || '' });
     } catch (err) {
