@@ -10,6 +10,7 @@
     "test-esotiq": "node scripts/test-esotiq.js",
     "test-mangastore": "node scripts/test-mangastore.js",
     "test-prestashop": "node scripts/test-prestashop.js",
+    "probe": "node scripts/probe-product.js",
     "test": "node tests/scraper.test.js && node tests/notification.test.js"
   },
   "dependencies": {
